@@ -129,6 +129,10 @@ descarta el atraso (evita la espiral de muerte).
 activos (`HashMap<ChunkPos, ActiveChunk>`), y dentro de cada uno solo su región sucia:
 - cada celda que cambia añade su entorno ±1 a la región pendiente de cada chunk que toca,
   incluidos los vecinos, que así se despiertan;
+- la región es una caja (`Aabb`) más una máscara de bricks 8³ (`BrickMask`). La tarea
+  marca los bricks de cada celda cambiada o viva (`mark_changed` / `mark_live`), y el
+  barrido se salta los bricks sin marcar: un cambio en la superficie de un lago no
+  vuelve a recorrer el agua quieta de debajo;
 - un chunk se duerme tras `sleep_after_ticks` ticks sin cambios;
 - las ediciones del jugador despiertan con `wake_box`.
 

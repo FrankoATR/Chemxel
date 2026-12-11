@@ -97,6 +97,29 @@ duerme, y antes que con la regla anterior.
 - **Alcance 1 para todos:** no se asienta.
 - **No mover los vóxeles llenos sumergidos:** no se asienta.
 
+## Optimización posterior (2026-12-11)
+
+Medido contando trabajo, no solo tiempo (los tiempos de ese día eran con batería):
+
+| `sim_drop`, 1 000 ticks | Antes del agua v2 | Agua v2 | Con las mejoras |
+|---|---|---|---|
+| Celdas recorridas | 1 630 M | 851 M | 312 M |
+| Evaluaciones de vóxeles líquidos | 33,6 M | 56,7 M | 56,3 M |
+| Movimientos | 9,0 M | 32,2 M | 25,2 M |
+| Se asienta a los | 2 676 ticks | 2 045 | 1 879 |
+
+- **Un reparto por vóxel y tick:** el de mayor diferencia, en lugar de uno por vecino.
+  Hay un 22 % menos de movimientos y el agua se asienta antes.
+- **Máscara de bricks activos** (ADR 006): un cambio solo reactiva los bricks 8³ que
+  tiene alrededor, no toda la caja del chunk. Se recorren un 63 % menos de celdas.
+- **Lo que queda:** las evaluaciones de líquido no bajan, porque son la capa de arriba
+  del lago igualándose de verdad. El coste por evaluación (~260 ns) es igual que antes
+  del agua v2.
+- **Probado y descartado:**
+  - **Alcance 1:** no se asienta.
+  - **Saltar los vóxeles sumergidos:** sin mejora medible.
+  - **Evaluar la capa de arriba en ticks alternos:** los chunks no se duermen.
+
 ## Tests
 
 - **Chunk:** los niveles densifican el brick, sobreviven a `compact` y una escritura

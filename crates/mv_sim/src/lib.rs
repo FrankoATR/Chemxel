@@ -36,7 +36,7 @@ use glam::{I64Vec3, IVec3};
 use mv_core::config::SimConfig;
 use mv_core::{ChunkPos, WorldPos};
 use mv_materials::{MaterialId, MaterialRegistry, ReactionSet};
-use mv_world::World;
+use mv_world::{BrickMask, World};
 use rayon::prelude::*;
 
 pub use aabb::Aabb;
@@ -90,6 +90,11 @@ struct ActiveChunk {
     pending: Aabb,
     /// Last non-empty region, re-processed while idle before sleeping.
     last: Aabb,
+    /// Bricks of the region that are processed (this tick, next, last): changes
+    /// only reawaken the bricks around them, not the whole box.
+    bricks: BrickMask,
+    pending_bricks: BrickMask,
+    last_bricks: BrickMask,
     idle_ticks: u32,
     moved: Box<MovedBits>,
 }
@@ -159,6 +164,7 @@ impl Simulation {
         // Everything awake is re-examined with the new rules.
         for state in self.active.values_mut() {
             state.pending = Aabb::CHUNK;
+            state.pending_bricks = BrickMask::FULL;
         }
     }
 
@@ -428,6 +434,18 @@ impl Simulation {
     /// Adds the world box `[lo, hi]` to the pending region of every loaded chunk it
     /// overlaps, waking them.
     fn mark_dirty(&mut self, world: &World, lo: I64Vec3, hi: I64Vec3) {
+        self.mark_dirty_except(world, lo, hi, None);
+    }
+
+    /// Like [`Simulation::mark_dirty`], but chunk `exact` only gets the box added to
+    /// its pending region, not its bricks (it marks its bricks cell by cell).
+    fn mark_dirty_except(
+        &mut self,
+        world: &World,
+        lo: I64Vec3,
+        hi: I64Vec3,
+        exact: Option<ChunkPos>,
+    ) {
         let (clo, chi) = (WorldPos(lo).chunk().0, WorldPos(hi).chunk().0);
         for cz in clo.z..=chi.z {
             for cy in clo.y..=chi.y {
@@ -441,6 +459,11 @@ impl Simulation {
                         .intersect(Aabb::CHUNK);
                     let entry = self.activate(pos);
                     entry.pending = entry.pending.union(local);
+                    if exact != Some(pos) && !local.is_empty() {
+                        entry
+                            .pending_bricks
+                            .set_box(local.min.to_array(), local.max.to_array());
+                    }
                 }
             }
         }
@@ -452,6 +475,9 @@ impl Simulation {
             region: Aabb::EMPTY,
             pending: Aabb::EMPTY,
             last: Aabb::EMPTY,
+            bricks: BrickMask::EMPTY,
+            pending_bricks: BrickMask::EMPTY,
+            last_bricks: BrickMask::EMPTY,
             idle_ticks: 0,
             moved: spare.pop().unwrap_or_else(|| Box::new([0; MOVED_WORDS])),
         })
@@ -503,13 +529,22 @@ impl Simulation {
                         origin: pos.origin().0,
                         thermal: field.as_mut(),
                     };
-                    automaton::process_chunk(&mut view, &mut state.moved, state.region, &ctx)
+                    automaton::process_chunk(
+                        &mut view,
+                        &mut state.moved,
+                        state.region,
+                        state.bricks,
+                        &ctx,
+                    )
                 })
                 .collect();
 
             let mut finished = Vec::with_capacity(tasks.len());
             for (pos, chunk, state, field) in tasks {
-                stats.cells_scanned += state.region.volume();
+                stats.cells_scanned += state
+                    .region
+                    .volume()
+                    .min(u64::from(state.bricks.count()) * 512);
                 world.attach(pos, chunk);
                 self.active.insert(pos, state);
                 if let Some(field) = field {
@@ -541,22 +576,29 @@ impl Simulation {
                         }
                     }
                 }
+                // This chunk's bricks come cell by cell from the task; the boxes
+                // still wake (and mark) the neighbours they reach into.
+                if !out.bricks.is_empty() {
+                    self.activate(pos).pending_bricks |= out.bricks;
+                }
                 if !out.live.is_empty() {
                     let origin = pos.origin().0;
-                    self.mark_dirty(
+                    self.mark_dirty_except(
                         world,
                         origin + out.live.min.as_i64vec3(),
                         origin + out.live.max.as_i64vec3(),
+                        Some(pos),
                     );
                 }
                 if !out.changed.is_empty() {
                     world.mark_edited(pos);
                     let origin = pos.origin().0;
                     let changed = out.changed.expand(1);
-                    self.mark_dirty(
+                    self.mark_dirty_except(
                         world,
                         origin + changed.min.as_i64vec3(),
                         origin + changed.max.as_i64vec3(),
+                        Some(pos),
                     );
                 }
                 for mv in &out.outbox {
@@ -931,11 +973,14 @@ impl Simulation {
                     continue;
                 }
                 state.region = state.last;
+                state.bricks = state.last_bricks;
             } else {
                 state.idle_ticks = 0;
                 state.region = state.pending;
                 state.last = state.pending;
                 state.pending = Aabb::EMPTY;
+                state.bricks = state.pending_bricks.take();
+                state.last_bricks = state.bricks;
             }
             state.moved.fill(0);
         }

@@ -27,7 +27,7 @@
 use glam::{I64Vec3, IVec3};
 use mv_core::consts::CHUNK_SIZE;
 use mv_core::{LocalPos, WorldPos};
-use mv_world::{BrickRef, Chunk, LEVELS, MaterialId};
+use mv_world::{BrickMask, BrickRef, Chunk, LEVELS, MaterialId};
 
 use crate::aabb::Aabb;
 use crate::rng;
@@ -119,6 +119,10 @@ pub struct TaskOut {
     /// Cells that did not change but must be processed again next tick (they may
     /// still react or decay).
     pub live: Aabb,
+    /// Bricks of the chunk with a changed or live cell within one voxel: the finer
+    /// region to process next tick (a calm lake under a changing surface is not
+    /// scanned again).
+    pub bricks: BrickMask,
     pub outbox: Vec<Move>,
     pub moves: u32,
     pub reactions: u32,
@@ -225,11 +229,13 @@ impl View<'_> {
     }
 }
 
-/// Processes the cells of `region` (local coordinates) of the view's chunk.
+/// Processes the cells of `region` (local coordinates) of the view's chunk that lie
+/// in the active `bricks`.
 pub fn process_chunk(
     view: &mut View<'_>,
     moved: &mut MovedBits,
     region: Aabb,
+    bricks: BrickMask,
     ctx: &TickCtx<'_>,
 ) -> TaskOut {
     let _span = tracing::trace_span!("automaton_chunk").entered();
@@ -274,8 +280,9 @@ pub fn process_chunk(
                 let p = IVec3::new(x, y, z);
                 let entering = ix == 0 || (x & 7) == if flip_x { 7 } else { 0 };
                 if entering {
-                    // Skip the brick's segment whole if nothing in it can move.
-                    if sweep.inert_brick(p) {
+                    // Skip the brick's segment whole if nothing in it changed nearby
+                    // or nothing in it can move.
+                    if !bricks.get(local(p).brick_index()) || sweep.inert_brick(p) {
                         ix += if flip_x { (x & 7) + 1 } else { 8 - (x & 7) };
                         continue;
                     }
@@ -353,7 +360,7 @@ impl Sweep<'_, '_> {
                 }
                 return;
             }
-            self.out.live.include(p);
+            self.mark_live(p);
         }
         match props.kind {
             Kind::Static => {}
@@ -363,6 +370,24 @@ impl Sweep<'_, '_> {
             Kind::Liquid => self.liquid(p, m, props),
             Kind::Gas => self.gas(p, m, props),
         }
+    }
+
+    /// Records a changed cell (and the bricks around it to process next tick).
+    #[inline]
+    fn mark_changed(&mut self, p: IVec3) {
+        self.out.changed.include(p);
+        self.out
+            .bricks
+            .set_box((p - 1).to_array(), (p + 1).to_array());
+    }
+
+    /// Records a cell that must be processed again next tick.
+    #[inline]
+    fn mark_live(&mut self, p: IVec3) {
+        self.out.live.include(p);
+        self.out
+            .bricks
+            .set_box((p - 1).to_array(), (p + 1).to_array());
     }
 
     /// Whether the brick containing `p` is uniform air or a uniform static solid
@@ -427,7 +452,7 @@ impl Sweep<'_, '_> {
             return true;
         }
         if partner {
-            self.out.live.include(p);
+            self.mark_live(p);
         }
         false
     }
@@ -494,7 +519,7 @@ impl Sweep<'_, '_> {
             }
         }
         self.view.center.set_with_level(local(p), new, new_level);
-        self.out.changed.include(p);
+        self.mark_changed(p);
     }
 
     /// The material at `q` if a voxel of `m` may swap into it moving along `dir`.
@@ -552,8 +577,8 @@ impl Sweep<'_, '_> {
             }
             let i = local(q).index();
             self.moved[i >> 6] |= 1 << (i & 63);
-            self.out.changed.include(p);
-            self.out.changed.include(q);
+            self.mark_changed(p);
+            self.mark_changed(q);
         } else {
             let i = local(p).index();
             self.moved[i >> 6] |= 1 << (i & 63);
@@ -656,7 +681,7 @@ impl Sweep<'_, '_> {
         } else {
             1
         };
-        let mut shared = false;
+        let mut best: Option<(u8, IVec3, MaterialId, u8)> = None;
         for d in shuffled(&SIDES, r >> 3) {
             let mut q = p + d;
             let Some(t) = self.view.get(q) else {
@@ -733,26 +758,20 @@ impl Sweep<'_, '_> {
             } else {
                 (0, 0, t)
             };
-            if amount == 0 {
-                continue;
-            }
-            if sluggish {
-                // It would flow: try again next tick.
-                self.out.live.include(p);
-                return;
-            }
-            // Across a border the change is applied after the phase, against the
-            // level seen now: share no further this tick.
-            if !self.transfer(p, q, m, t, f, fq, amount) {
-                return;
-            }
-            shared = true;
-            f -= amount;
-            if f == 0 {
-                return;
+            // Keep only the biggest share: one transfer per voxel and tick. Sharing
+            // with every neighbour quadrupled the moves (most of the cost of a lake)
+            // for little faster levelling.
+            if amount > best.map_or(0, |(a, ..)| a) {
+                best = Some((amount, q, t, fq));
             }
         }
-        if shared {
+        if let Some((amount, q, t, fq)) = best {
+            if sluggish {
+                // It would flow: try again next tick.
+                self.mark_live(p);
+            } else {
+                self.transfer(p, q, m, t, f, fq, amount);
+            }
             return;
         }
         // At rest. A thin film on the ground (not a pool's top layer) evaporates.
@@ -765,7 +784,7 @@ impl Sweep<'_, '_> {
                 self.change_in_place(p, m, props.evaporates_into);
                 self.out.evaporations += 1;
             } else {
-                self.out.live.include(p);
+                self.mark_live(p);
             }
         }
     }
@@ -850,8 +869,8 @@ impl Sweep<'_, '_> {
         }
         let j = local(q).index();
         self.moved[j >> 6] |= 1 << (j & 63);
-        self.out.changed.include(p);
-        self.out.changed.include(q);
+        self.mark_changed(p);
+        self.mark_changed(q);
         true
     }
 

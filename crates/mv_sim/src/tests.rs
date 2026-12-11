@@ -371,3 +371,24 @@ fn falling_liquid_reports_splashes_and_sand_does_not() {
     f.run(5);
     assert!(f.sim.take_splashes().is_empty());
 }
+
+#[test]
+fn a_change_reawakens_only_the_bricks_around_it() {
+    let mut f = fixture(12);
+    // A still 60×20×60 pool in a stone basin, filling most of the chunk.
+    f.put(w(0, 1, 0), w(61, 22, 61), f.stone);
+    f.put(w(1, 1, 1), w(60, 22, 60), MaterialId::AIR);
+    f.put(w(1, 1, 1), w(60, 20, 60), f.water);
+    f.run(400);
+    assert_eq!(f.sim.active_chunks(), 0, "the full pool sleeps");
+    // A pebble at the bottom and a drop on the surface, far apart: one box around
+    // both would take in ~31k cells of still water.
+    f.put(w(5, 1, 5), w(5, 1, 5), f.sand);
+    f.put(w(40, 21, 40), w(40, 21, 40), f.water);
+    f.run(2);
+    let scanned = f.sim.stats().cells_scanned;
+    assert!(
+        scanned <= 16 * 512,
+        "only the bricks around the changes are scanned, not the pool ({scanned} cells)"
+    );
+}
