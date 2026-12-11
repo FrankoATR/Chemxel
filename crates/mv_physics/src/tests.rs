@@ -14,6 +14,7 @@ const MATERIALS: &str = r#"[
     Material(name: "stone", state: Solid,  density: 2600, color: (1, 1, 1, 255)),
     Material(name: "wood",  state: Solid,  density: 700,  color: (2, 2, 2, 255)),
     Material(name: "water", state: Liquid, density: 1000, color: (3, 3, 3, 255), dispersion: 3),
+    Material(name: "grass", state: Solid,  density: 300,  color: (4, 4, 4, 255), passable: true),
 ]"#;
 
 const DT: f32 = 1.0 / 30.0;
@@ -227,5 +228,36 @@ fn a_body_falls_through_water_and_lands_on_the_bottom() {
     assert!(
         f.count("stone", w(8, 2, 8), w(14, 8, 14)) > 50,
         "the block sank to the bottom of the pool"
+    );
+}
+
+#[test]
+fn the_world_collider_is_only_the_surface_and_skips_passable_vegetation() {
+    let mut f = fixture(PhysicsConfig::default());
+    // A 9-voxel-thick floor (y -8..=0, air below it) under a 40×40 box: 1 600
+    // surface voxels on top and 1 600 underneath, the 11 200 between them are
+    // buried. A tuft of grass on it does not count.
+    let grass = f.registry.id("grass").unwrap();
+    fill_box(&mut f.world, w(10, 1, 10), w(12, 3, 12), grass, |_| true);
+    let voxels = f
+        .physics
+        .world_voxels(&f.world, I64Vec3::new(0, -8, 0), I64Vec3::new(39, 10, 39));
+    assert_eq!(voxels.len(), 2 * 40 * 40, "only the faces of the floor");
+    assert!(voxels.iter().all(|v| v.y == 0 || v.y == -8));
+    // Dig a pit: its walls and bottom become surface too.
+    fill_box(
+        &mut f.world,
+        w(20, -3, 20),
+        w(21, 0, 21),
+        MaterialId::AIR,
+        |_| true,
+    );
+    let voxels = f
+        .physics
+        .world_voxels(&f.world, I64Vec3::new(0, -8, 0), I64Vec3::new(39, 10, 39));
+    assert!(voxels.iter().any(|v| v.y == -4), "the bottom of the pit");
+    assert!(
+        voxels.iter().any(|v| v.y == -2 && v.x == 19),
+        "a wall of the pit"
     );
 }

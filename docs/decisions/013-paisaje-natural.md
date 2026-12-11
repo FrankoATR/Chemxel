@@ -113,6 +113,7 @@ nuevas.
   Talarlo no siempre lo hace caer (si pasa de `integrity_max_voxels` cuenta como
   anclado). En un bosque en llamas, las copas que se sueltan como cuerpos rígidos
   disparan el coste de la física: los ticks pasan de 8 ms (ver la tabla).
-- **Los cuerpos rígidos chocan con la hierba alta:** solo el jugador la atraviesa.
+- ~~Los cuerpos rígidos chocan con la hierba alta~~: resuelto el 2026-12-11; los
+  materiales `passable` tampoco frenan a los cuerpos rígidos.
 - **Las partidas anteriores mantienen el terreno anterior.** Para ver el nuevo hace falta
   un mundo nuevo (`--world=NOMBRE`).

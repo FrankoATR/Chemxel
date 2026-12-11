@@ -237,8 +237,9 @@ Toda regla nueva lleva un test.
 - **Bucle:** `Physics::step(world, sim)` tras cada `Simulation::step`:
   1. toma las piezas;
   2. crea cuerpos rapier con colisionador `Voxels`;
-  3. reconstruye por cuerpo el colisionador estático del mundo cercano (grupos de
-     colisión para que solo toque a su cuerpo);
+  3. reconstruye por cuerpo el colisionador estático del mundo cercano, solo con los
+     vóxeles de superficie y sin los `passable` (grupos de colisión para que solo
+     toque a su cuerpo);
   4. avanza en subpasos (≤ medio vóxel por subpaso);
   5. revoxeliza los cuerpos quietos por mapeo inverso.
 - **Unidades:** rapier en metros (vóxel = 1/16 m), relativo a un origen de física.

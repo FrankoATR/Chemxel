@@ -3,7 +3,9 @@
 //! The simulation cuts floating pieces out of the grid ([`mv_sim::VoxelBody`]);
 //! here each becomes a dynamic rigid body with a voxel collider (parry `Voxels`, the
 //! piece's own grid). The world around each body gets a static voxel collider built
-//! from the grid (solids and powders), rebuilt when the body leaves that region;
+//! from the surface of the grid (solids and powders with a face towards anything
+//! else; buried voxels can never be touched), rebuilt when the body leaves that
+//! region;
 //! collision groups make it touch only its own body, so overlapping regions do not
 //! duplicate contacts. When a body has been still for a while it is written back
 //! into the grid ("revoxelized") by inverse mapping, which leaves no holes after a
@@ -125,9 +127,12 @@ impl Physics {
             bodies: Vec::new(),
             next_id: 1,
             density: registry.iter().map(|(_, m)| m.density.max(1.0)).collect(),
+            // Vegetation the player walks through does not stop bodies either.
             collidable: registry
                 .iter()
-                .map(|(id, _)| matches!(state(id), MatterState::Solid | MatterState::Powder))
+                .map(|(id, m)| {
+                    matches!(state(id), MatterState::Solid | MatterState::Powder) && !m.passable
+                })
                 .collect(),
             replaceable: registry
                 .iter()
@@ -360,49 +365,87 @@ impl Physics {
         self.bodies[i].world_collider = Some((h, rlo, rhi));
     }
 
-    /// Collidable world voxels in `[lo, hi]`, relative to the physics origin.
+    /// Collidable world voxels in `[lo, hi]` that have a face towards something
+    /// not collidable (the surface), relative to the physics origin. Buried voxels
+    /// are left out: a body can only touch the surface, and a collider of the whole
+    /// volume under a big falling piece cost hundreds of thousands of voxels. Works
+    /// brick by brick; unloaded chunks count as solid.
     fn world_voxels(&self, world: &World, lo: I64Vec3, hi: I64Vec3) -> Vec<rp::IVector> {
         let _span = tracing::trace_span!("world_collider").entered();
         let mut out = Vec::new();
         let collidable = |m: MaterialId| self.collidable.get(m.index()).copied().unwrap_or(true);
-        let (clo, chi) = (WorldPos(lo).chunk().0, WorldPos(hi).chunk().0);
-        for cz in clo.z..=chi.z {
-            for cy in clo.y..=chi.y {
-                for cx in clo.x..=chi.x {
-                    let cpos = mv_core::ChunkPos::new(cx, cy, cz);
-                    let Some(chunk) = world.chunk(cpos) else {
+        // The brick at world brick coordinates `bc` (unloaded: `None`).
+        let brick_at = |bc: I64Vec3| -> Option<BrickRef<'_>> {
+            let cpos = mv_core::ChunkPos(WorldPos(bc * 8).chunk().0);
+            let chunk = world.chunk(cpos)?;
+            let l = bc.rem_euclid(I64Vec3::splat(8));
+            Some(chunk.brick((l.x + l.y * 8 + l.z * 64) as usize))
+        };
+        let solid_in = |b: Option<BrickRef<'_>>, l: IVec3| -> bool {
+            match b {
+                None => true,
+                Some(BrickRef::Uniform(m)) => collidable(m),
+                Some(BrickRef::Dense(v)) => collidable(v[(l.x + l.y * 8 + l.z * 64) as usize]),
+            }
+        };
+        let fully_solid = |b: Option<BrickRef<'_>>| match b {
+            None => true,
+            Some(BrickRef::Uniform(m)) => collidable(m),
+            Some(BrickRef::Dense(_)) => false,
+        };
+        const DIRS: [IVec3; 6] = [
+            IVec3::X,
+            IVec3::NEG_X,
+            IVec3::Y,
+            IVec3::NEG_Y,
+            IVec3::Z,
+            IVec3::NEG_Z,
+        ];
+        let (blo, bhi) = (
+            lo.div_euclid(I64Vec3::splat(8)),
+            hi.div_euclid(I64Vec3::splat(8)),
+        );
+        for bz in blo.z..=bhi.z {
+            for by in blo.y..=bhi.y {
+                for bx in blo.x..=bhi.x {
+                    let bc = I64Vec3::new(bx, by, bz);
+                    let Some(brick) = brick_at(bc) else {
                         continue;
                     };
-                    let corigin = cpos.origin().0;
-                    for b in 0..mv_core::consts::BRICKS_PER_CHUNK {
-                        let bo =
-                            corigin + mv_core::LocalPos::from_brick(b, 0).as_ivec3().as_i64vec3();
-                        let (blo, bhi) = (bo.max(lo), (bo + 7).min(hi));
-                        if blo.cmpgt(bhi).any() {
-                            continue;
-                        }
-                        let brick = chunk.brick(b);
-                        if let BrickRef::Uniform(m) = brick
-                            && !collidable(m)
-                        {
-                            continue;
-                        }
-                        for z in blo.z..=bhi.z {
-                            for y in blo.y..=bhi.y {
-                                for x in blo.x..=bhi.x {
-                                    let m = match brick {
-                                        BrickRef::Uniform(m) => m,
-                                        BrickRef::Dense(v) => {
-                                            let l = (I64Vec3::new(x, y, z) - bo).as_ivec3();
-                                            v[(l.x + l.y * 8 + l.z * 64) as usize]
-                                        }
-                                    };
-                                    if collidable(m) {
-                                        let r = I64Vec3::new(x, y, z) - self.origin;
-                                        out.push(rp::IVector::new(
-                                            r.x as i32, r.y as i32, r.z as i32,
-                                        ));
+                    if let BrickRef::Uniform(m) = brick
+                        && !collidable(m)
+                    {
+                        continue;
+                    }
+                    let adjacent = DIRS.map(|d| brick_at(bc + d.as_i64vec3()));
+                    // A solid brick enclosed by solid bricks has no surface.
+                    if fully_solid(Some(brick)) && adjacent.iter().all(|&a| fully_solid(a)) {
+                        continue;
+                    }
+                    let bo = bc * 8;
+                    let (vlo, vhi) = (
+                        (bo.max(lo) - bo).as_ivec3(),
+                        ((bo + 7).min(hi) - bo).as_ivec3(),
+                    );
+                    for z in vlo.z..=vhi.z {
+                        for y in vlo.y..=vhi.y {
+                            for x in vlo.x..=vhi.x {
+                                let l = IVec3::new(x, y, z);
+                                if !solid_in(Some(brick), l) {
+                                    continue;
+                                }
+                                let exposed = DIRS.iter().enumerate().any(|(k, &d)| {
+                                    let n = l + d;
+                                    if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(8)).all()
+                                    {
+                                        !solid_in(Some(brick), n)
+                                    } else {
+                                        !solid_in(adjacent[k], n.rem_euclid(IVec3::splat(8)))
                                     }
+                                });
+                                if exposed {
+                                    let r = bo + l.as_i64vec3() - self.origin;
+                                    out.push(rp::IVector::new(r.x as i32, r.y as i32, r.z as i32));
                                 }
                             }
                         }
