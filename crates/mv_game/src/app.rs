@@ -41,7 +41,7 @@ use crate::player::Player;
 use crate::save::{PlayerState, SAVE_VERSION, SaveHeader, SaveSlot};
 
 /// Lighting quality presets cycled with F6.
-const LIGHTING_PRESETS: [&str; 3] = ["full", "shadows only", "off"];
+const LIGHTING_PRESETS: [&str; 4] = ["full", "full + global illumination", "shadows only", "off"];
 
 /// How often the (whole-world) memory statistics are recomputed.
 const WORLD_STATS_PERIOD: Duration = Duration::from_millis(500);
@@ -340,7 +340,8 @@ impl App {
         }
     }
 
-    /// Starts with lighting preset `index` (0 full, 1 shadows only, 2 off).
+    /// Starts with lighting preset `index` (0 full, 1 full + global illumination, 2
+    /// shadows only, 3 off).
     pub fn set_lighting_preset(&mut self, index: usize) {
         self.lighting_preset = index.min(LIGHTING_PRESETS.len() - 1);
     }
@@ -348,10 +349,12 @@ impl App {
     /// Lighting settings of the current preset (F6).
     fn lighting(&self) -> mv_render::Lighting {
         let rc = &self.config.render;
-        let (shadows, ao) = match self.lighting_preset {
-            0 => (rc.shadow_distance, rc.ao_strength),
-            1 => (rc.shadow_distance, 0.0),
-            _ => (0.0, 0.0),
+        // Global illumination is an opt-in preset (ADR 016: +3–4 ms per frame).
+        let (shadows, ao, gi) = match self.lighting_preset {
+            0 => (rc.shadow_distance, rc.ao_strength, 0.0),
+            1 => (rc.shadow_distance, rc.ao_strength, rc.gi_distance),
+            2 => (rc.shadow_distance, 0.0, 0.0),
+            _ => (0.0, 0.0, 0.0),
         };
         mv_render::Lighting {
             sun_dir: glam::Vec3::from_array(rc.sun_direction),
@@ -359,6 +362,7 @@ impl App {
             ao_strength: ao,
             smooth_normals: rc.smooth_normals,
             color_noise: rc.color_noise,
+            gi_distance: gi,
         }
     }
 
@@ -845,10 +849,11 @@ impl App {
                     self.lighting_preset = (self.lighting_preset + 1) % LIGHTING_PRESETS.len();
                     let lighting = self.lighting();
                     tracing::info!(
-                        "lighting: {} (shadows {} voxels, AO {})",
+                        "lighting: {} (shadows {} voxels, AO {}, GI {} voxels)",
                         LIGHTING_PRESETS[self.lighting_preset],
                         lighting.shadow_distance,
-                        lighting.ao_strength
+                        lighting.ao_strength,
+                        lighting.gi_distance
                     );
                     if let Some(r) = self.running.as_mut() {
                         r.renderer.set_lighting(lighting);

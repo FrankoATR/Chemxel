@@ -45,6 +45,7 @@
         smooth_normals: 0.5,
         color_noise: 0.3,
         max_particles: 8192,     // spray, foam and sparks (ADR 015); 0 = off
+        gi_distance: 96.0,       // global illumination (F6 preset 2, ADR 016): bounce rays up to 6 m
     ),
     world: (
         sea_level: 0,

@@ -197,6 +197,9 @@ pub struct RenderConfig {
     pub color_noise: f32,
     /// Spray, foam and sparks drawn at once (0 turns particles off).
     pub max_particles: u32,
+    /// Global illumination (ADR 016): how far the bounce rays look, in microvoxels
+    /// (0 turns it off).
+    pub gi_distance: f32,
 }
 
 impl Default for RenderConfig {
@@ -216,6 +219,7 @@ impl Default for RenderConfig {
             smooth_normals: 0.5,
             color_noise: 0.3,
             max_particles: 8192,
+            gi_distance: 96.0,
         }
     }
 }

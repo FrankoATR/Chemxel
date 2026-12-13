@@ -57,7 +57,16 @@ pub struct Renderer {
     fog_start: f32,
     fog_k: f32,
     lighting: Lighting,
+    /// Camera of the previous frame (world position and axes), for reprojecting
+    /// the indirect light history (ADR 016).
+    prev_camera: Option<(DVec3, Vec3, Vec3, Vec3)>,
+    frame_index: u32,
 }
+
+/// Weight of each new indirect light sample in the accumulated history. A pixel
+/// takes a new sample one frame in four, so the result averages about its last
+/// 1/GI_BLEND samples, over 4/GI_BLEND frames (ADR 016).
+const GI_BLEND: f32 = 0.2;
 
 /// A particle to draw this frame (ADR 015).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -84,6 +93,9 @@ pub struct Lighting {
     pub smooth_normals: f32,
     /// Per-voxel brightness noise, 0..1 (1 = the original strong noise).
     pub color_noise: f32,
+    /// Global illumination: max length of the bounce rays in voxels (0 = off, ADR
+    /// 016).
+    pub gi_distance: f32,
 }
 
 impl Default for Lighting {
@@ -94,6 +106,7 @@ impl Default for Lighting {
             ao_strength: 0.8,
             smooth_normals: 0.5,
             color_noise: 0.3,
+            gi_distance: 96.0,
         }
     }
 }
@@ -137,6 +150,8 @@ impl Renderer {
             fog_start: 0.0,
             fog_k: 0.0,
             lighting: Lighting::default(),
+            prev_camera: None,
+            frame_index: 0,
         }
     }
 
@@ -289,6 +304,13 @@ impl Renderer {
             });
         self.raymarch
             .dispatch(&self.ctx.queue, &mut encoder, &uniform);
+        self.prev_camera = Some((
+            camera.position,
+            camera.forward(),
+            camera.right(),
+            camera.up(),
+        ));
+        self.frame_index = self.frame_index.wrapping_add(1);
         self.particles.draw(&mut encoder);
         self.blit.draw(&mut encoder, &target);
         let overlay_view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -317,6 +339,15 @@ impl Renderer {
         let rel = (camera.position - origin).as_vec3();
         let dims = self.volume.dims();
         let v4 = |v: Vec3| [v.x, v.y, v.z, 0.0];
+        // The previous camera relative to the current origin (the volume window may
+        // have moved since).
+        let (pp, pf, pr, pu) = self.prev_camera.unwrap_or((
+            camera.position,
+            camera.forward(),
+            camera.right(),
+            camera.up(),
+        ));
+        let prev = ((pp - origin).as_vec3(), pf, pr, pu);
         let brush = brush.map_or([0.0; 4], |b| {
             let c = (b.center - origin).as_vec3();
             [c.x, c.y, c.z, b.radius]
@@ -343,6 +374,16 @@ impl Renderer {
                 self.lighting.smooth_normals.clamp(0.0, 1.0),
                 self.lighting.color_noise.clamp(0.0, 1.0),
             ],
+            gi: [
+                self.lighting.gi_distance.max(0.0),
+                GI_BLEND,
+                self.frame_index as f32,
+                0.0,
+            ],
+            prev_pos: v4(prev.0),
+            prev_forward: v4(prev.1),
+            prev_right: v4(prev.2),
+            prev_up: v4(prev.3),
         }
     }
 }

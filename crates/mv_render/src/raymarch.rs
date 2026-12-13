@@ -35,6 +35,15 @@ pub(crate) struct FrameUniform {
     /// x: sun shadow distance in voxels (0 = off), y: ambient occlusion strength
     /// (0 = off).
     pub lighting: [f32; 4],
+    /// Global illumination (ADR 016): x: max ray length in voxels (0 = off), y:
+    /// weight of each new sample in the history, z: frame index (random seed).
+    pub gi: [f32; 4],
+    /// The previous frame's camera, relative to the current volume origin (for
+    /// reprojecting the history).
+    pub prev_pos: [f32; 4],
+    pub prev_forward: [f32; 4],
+    pub prev_right: [f32; 4],
+    pub prev_up: [f32; 4],
 }
 
 #[derive(Debug)]
@@ -43,7 +52,11 @@ pub(crate) struct RaymarchPass {
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     output_view: wgpu::TextureView,
-    bind_group: wgpu::BindGroup,
+    /// Indirect light history (ADR 016), ping-ponged: frame `n` reads `history[c]`
+    /// with `bind_groups[c]` and writes the other one.
+    history: [wgpu::TextureView; 2],
+    bind_groups: [wgpu::BindGroup; 2],
+    current: usize,
     size: SurfaceSize,
 }
 
@@ -91,16 +104,18 @@ impl RaymarchPass {
                 storage(7),
                 storage(8),
                 storage(9),
+                storage_texture(5),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 5,
+                    binding: 10,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: OUTPUT_FORMAT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
+                storage_texture(11),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -124,7 +139,8 @@ impl RaymarchPass {
         });
 
         let output_view = create_output(device, size);
-        let bind_group = create_bind_group(
+        let history = [create_output(device, size), create_output(device, size)];
+        let bind_groups = create_bind_groups(
             device,
             &layout,
             &uniform,
@@ -132,13 +148,16 @@ impl RaymarchPass {
             heat,
             bodies,
             &output_view,
+            &history,
         );
         Self {
             pipeline,
             layout,
             uniform,
             output_view,
-            bind_group,
+            history,
+            bind_groups,
+            current: 0,
             size,
         }
     }
@@ -156,7 +175,9 @@ impl RaymarchPass {
         }
         self.size = size;
         self.output_view = create_output(device, size);
-        self.bind_group = create_bind_group(
+        // A new (empty) history: the indirect light starts over.
+        self.history = [create_output(device, size), create_output(device, size)];
+        self.bind_groups = create_bind_groups(
             device,
             &self.layout,
             &self.uniform,
@@ -164,6 +185,7 @@ impl RaymarchPass {
             heat,
             bodies,
             &self.output_view,
+            &self.history,
         );
     }
 
@@ -177,7 +199,7 @@ impl RaymarchPass {
     }
 
     pub fn dispatch(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: &FrameUniform,
@@ -188,7 +210,8 @@ impl RaymarchPass {
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(0, &self.bind_groups[self.current], &[]);
+        self.current ^= 1;
         pass.dispatch_workgroups(
             self.size.width.div_ceil(WORKGROUP),
             self.size.height.div_ceil(WORKGROUP),
@@ -216,6 +239,48 @@ fn create_output(device: &wgpu::Device, size: SurfaceSize) -> wgpu::TextureView 
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+fn storage_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: OUTPUT_FORMAT,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        },
+        count: None,
+    }
+}
+
+/// The two bind groups of the history ping-pong: `[i]` reads `history[i]` and
+/// writes `history[1 - i]`.
+#[allow(clippy::too_many_arguments)]
+fn create_bind_groups(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    volume: &GpuVolume,
+    heat: &HeatVolume,
+    bodies: &BodyVolume,
+    output: &wgpu::TextureView,
+    history: &[wgpu::TextureView; 2],
+) -> [wgpu::BindGroup; 2] {
+    [0, 1].map(|i| {
+        create_bind_group(
+            device,
+            layout,
+            uniform,
+            volume,
+            heat,
+            bodies,
+            output,
+            &history[i],
+            &history[1 - i],
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn create_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -224,6 +289,8 @@ fn create_bind_group(
     heat: &HeatVolume,
     bodies: &BodyVolume,
     output: &wgpu::TextureView,
+    history_in: &wgpu::TextureView,
+    history_out: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let [grid, bricks, pool, materials] = volume.buffers();
     let [heat_index, heat_pool] = heat.buffers();
@@ -267,6 +334,14 @@ fn create_bind_group(
             wgpu::BindGroupEntry {
                 binding: 8,
                 resource: body_headers.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(history_in),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(history_out),
             },
             wgpu::BindGroupEntry {
                 binding: 9,

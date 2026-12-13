@@ -47,6 +47,14 @@ struct Frame {
     // x: shadow distance (0 = off), y: AO strength (0 = off), z: normal smoothing
     // (0 = flat faces), w: per-voxel colour noise (1 = full)
     lighting: vec4<f32>,
+    // Global illumination (ADR 016): x: bounce ray length (0 = off), y: weight of a
+    // new sample in the history, z: frame index
+    gi: vec4<f32>,
+    // The previous frame's camera (volume-relative), to reproject the history.
+    prev_pos: vec4<f32>,
+    prev_forward: vec4<f32>,
+    prev_right: vec4<f32>,
+    prev_up: vec4<f32>,
 };
 
 struct Material {
@@ -101,6 +109,10 @@ struct Surface {
 @group(0) @binding(7) var<storage, read> heat_pool: array<f32>;
 @group(0) @binding(8) var<storage, read> body_headers: array<Body>;
 @group(0) @binding(9) var<storage, read> body_voxels: array<u32>;
+// Indirect light history (ADR 016): rgb = accumulated indirect light, a = distance
+// from the camera of the frame it was written in (0: nothing).
+@group(0) @binding(10) var history_in: texture_2d<f32>;
+@group(0) @binding(11) var history_out: texture_storage_2d<rgba16float, write>;
 
 fn no_hit() -> Hit {
     return Hit(false, 0.0, 0u, 0, vec3<i32>(0));
@@ -683,7 +695,9 @@ fn ray_ambient(p: vec3<f32>, n: vec3<f32>) -> Ambient {
 }
 
 // Lit colour of a surface hit at distance `t` along `rd` from `ro`.
-fn shade(s: Surface, ro: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
+// `gi`: indirect light at the surface (from the global illumination history), or a
+// negative value to use the cheap sky light and ray AO instead.
+fn shade(s: Surface, ro: vec3<f32>, rd: vec3<f32>, gi: vec3<f32>) -> vec3<f32> {
     let mat = materials[s.material];
     let p = ro + rd * s.t;
     let n = s.normal;
@@ -705,22 +719,122 @@ fn shade(s: Surface, ro: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
     }
     var ao = 1.0;
     var glow = vec3<f32>(0.0);
+    let use_gi = gi.x >= 0.0;
     if frame.lighting.y > 0.0 {
         if !s.is_body {
             ao = corner_ao(s.voxel, n, p);
         }
-        let amb = ray_ambient(p, n);
-        ao *= amb.occlusion;
-        glow = amb.glow;
+        // With global illumination the bounce rays already see the occluders and
+        // the emissive voxels nearby; only the contact shading is kept.
+        if !use_gi {
+            let amb = ray_ambient(p, n);
+            ao *= amb.occlusion;
+            glow = amb.glow;
+        }
     }
     let ndl = dot(ns, frame.sun_dir.xyz);
     var sun = 0.0;
     if ndl > 0.0 {
         sun = ndl * sun_visibility(p, n, ns);
     }
-    // Sky light from above, a little bounce from below.
-    let sky_light = mix(vec3<f32>(0.16, 0.16, 0.18), vec3<f32>(0.34, 0.42, 0.56), ns.y * 0.5 + 0.5);
-    return base * (sky_light * ao + SUN_COLOR * 0.85 * sun + glow);
+    if use_gi {
+        return base * (gi * ao + SUN_COLOR * 0.85 * sun);
+    }
+    return base * (sky_ambient(ns) * ao + SUN_COLOR * 0.85 * sun + glow);
+}
+
+// Sky light from above, a little bounce from below (the cheap ambient term).
+fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
+    return mix(vec3<f32>(0.16, 0.16, 0.18), vec3<f32>(0.34, 0.42, 0.56), n.y * 0.5 + 0.5);
+}
+
+// --- Global illumination (ADR 016) ---
+
+fn pcg(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// Two uniform random numbers for pixel `px` in frame `k`.
+fn rand2(px: vec2<u32>, k: u32) -> vec2<f32> {
+    let a = pcg(px.x ^ pcg(px.y ^ pcg(k)));
+    let b = pcg(a);
+    return vec2<f32>(f32(a & 0xffffu), f32(b & 0xffffu)) / 65536.0;
+}
+
+// A direction around `n` with a cosine distribution.
+fn cosine_dir(n: vec3<f32>, r: vec2<f32>) -> vec3<f32> {
+    let phi = 6.2831853 * r.x;
+    let st = sqrt(r.y);
+    let helper = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.5);
+    let t1 = normalize(cross(helper, n));
+    let t2 = cross(n, t1);
+    return normalize(t1 * cos(phi) * st + t2 * sin(phi) * st + n * sqrt(1.0 - r.y));
+}
+
+// Light arriving at `p` (face normal `n`, shading normal `ns`) from one random
+// direction: the sky, or the first surface on the way, lit by the sun (shorter
+// shadow ray, no second bounce) and the sky, or glowing.
+fn gi_sample(p: vec3<f32>, n: vec3<f32>, ns: vec3<f32>, r: vec2<f32>) -> vec3<f32> {
+    var dir = cosine_dir(ns, r);
+    if dot(dir, n) < 0.05 {
+        dir = normalize(dir + n * 0.5);
+    }
+    let o = p + n * 0.02;
+    let hit = find_surface(o, dir, 0u, frame.gi.x);
+    if !hit.found {
+        return sky(dir);
+    }
+    let m = materials[hit.material];
+    if m.params.x > 0.0 {
+        return m.color.rgb * (0.5 + m.params.x * 0.35);
+    }
+    let q = o + dir * hit.t;
+    let hn = hit.normal;
+    var sun = 0.0;
+    let ndl = dot(hn, frame.sun_dir.xyz);
+    if ndl > 0.0 && !trace(q + hn * 0.02, frame.sun_dir.xyz, 0u, 64.0).found {
+        sun = ndl;
+    }
+    return m.color.rgb * (SUN_COLOR * 0.85 * sun + sky_ambient(hn) * 0.5);
+}
+
+// The history around where `p` (volume-relative) was seen last frame: a depth-checked
+// 3×3 average; `a` is its weight (0: not seen, e.g. just uncovered).
+fn gi_history(p: vec3<f32>) -> vec4<f32> {
+    let d = p - frame.prev_pos.xyz;
+    let z = dot(d, frame.prev_forward.xyz);
+    if z < 0.05 {
+        return vec4<f32>(0.0);
+    }
+    let tan_half = frame.projection.x;
+    let aspect = frame.projection.y;
+    let x = dot(d, frame.prev_right.xyz) / (z * tan_half * aspect);
+    let y = dot(d, frame.prev_up.xyz) / (z * tan_half);
+    let size = vec2<i32>(frame.projection.zw);
+    let px = vec2<i32>(floor(vec2<f32>((x * 0.5 + 0.5), (0.5 - y * 0.5)) * vec2<f32>(size)));
+    let dist = length(d);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = px + vec2<i32>(dx, dy);
+            if any(q < vec2<i32>(0)) || any(q >= size) {
+                continue;
+            }
+            let h = textureLoad(history_in, q, 0);
+            if h.a > 0.0 && abs(h.a - dist) < 0.03 * dist + 0.3 {
+                let w = select(1.0, 2.0, dx == 0 && dy == 0);
+                sum += h.rgb * w;
+                weight += w;
+            }
+        }
+    }
+    if weight == 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / weight, weight);
 }
 
 // Distance the ray travels through contiguous voxels of material `m`, starting at
@@ -767,6 +881,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var color = sky_with_sun(rd);
     var s = find_surface(ro, rd, 0u, FAR);
+    // Indirect light history written for this pixel (a = 0: nothing).
+    var gi_out = vec4<f32>(0.0);
     // Distance to the first surface, kept in alpha for the particle pass.
     var depth = 6.0e4;
     if s.found {
@@ -776,7 +892,29 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if mat.params.y > 0.0 && !s.is_body && s.normal.y > 0.5 {
             s.normal = liquid_normal(s.voxel, s.material);
         }
-        color = shade(s, ro, rd);
+        // Global illumination: one bounce sample per pixel, accumulated over frames
+        // in the reprojected history.
+        var gi = vec3<f32>(-1.0);
+        if frame.gi.x > 0.0 && mat.params.x <= 0.0 {
+            let p = ro + rd * s.t;
+            var ns = s.normal;
+            if !s.is_body {
+                ns = smooth_normal(s.voxel, s.material, s.normal);
+            }
+            // A pixel traces its bounce ray one frame in four (a rotating 2×2
+            // pattern) and otherwise keeps the reprojected history.
+            let h = gi_history(p);
+            let frame_k = u32(frame.gi.z);
+            let turn = ((id.x & 1u) + 2u * (id.y & 1u) + frame_k) % 4u == 0u;
+            if turn || h.a == 0.0 {
+                let sample = min(gi_sample(p, s.normal, ns, rand2(id.xy, frame_k)), vec3<f32>(4.0));
+                gi = select(sample, mix(h.rgb, sample, frame.gi.y), h.a > 0.0);
+            } else {
+                gi = h.rgb;
+            }
+            gi_out = vec4<f32>(gi, s.t);
+        }
+        color = shade(s, ro, rd, gi);
 
         // One layer of transparency: look past the translucent material and blend by
         // the thickness crossed (Beer-Lambert), plus a sky reflection on liquids.
@@ -788,7 +926,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let behind = find_surface(p, rd, s.material, FAR);
             var back = sky(rd);
             if behind.found {
-                back = shade(behind, p, rd);
+                back = shade(behind, p, rd, vec3<f32>(-1.0));
             }
             // Alpha is the opacity of ~8 voxels of the material.
             let k = -log(max(1.0 - mat.color.a, 0.02)) / 8.0;
@@ -818,4 +956,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         color = apply_fog(color, rd, s.t);
     }
     textureStore(output, vec2<i32>(id.xy), vec4<f32>(color, depth));
+    textureStore(history_out, vec2<i32>(id.xy), gi_out);
 }

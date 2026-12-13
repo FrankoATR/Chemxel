@@ -163,7 +163,7 @@ Backend gráfico forzado: `WGPU_BACKEND=dx12` (o `vulkan`).
 | `F3` | Mostrar/ocultar el overlay de depuración (con los escenarios "Drop 100k sand + water", "Lava on ice", "Forest fire" y "Tower collapse") |
 | `P` | Pausar/reanudar la simulación |
 | `F5` | Vista de calor (azul frío · gris ambiente · amarillo 100 °C · naranja · blanco) |
-| `F6` | Calidad de iluminación: completa → solo sombras → sin iluminación |
+| `F6` | Calidad de iluminación: completa → completa con iluminación global → solo sombras → sin iluminación |
 | `Esc` | Soltar el ratón; si ya está suelto, salir |
 
 

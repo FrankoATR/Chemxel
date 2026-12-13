@@ -108,6 +108,16 @@ Medido contando trabajo, no solo tiempo (los tiempos de ese día eran con bater�
 | Movimientos | 9,0 M | 32,2 M | 25,2 M |
 | Se asienta a los | 2 676 ticks | 2 045 | 1 879 |
 
+Medido después, enchufado (2026-12-13, en el juego, junto con el colisionador de
+superficie de la física):
+
+| Escena | Antes | Después |
+|---|---|---|
+| `--bench-drop` | media 6,5 ms, 50–99 ticks > 8 ms | media 5,6 ms, 28 > 8 ms |
+| `--bench-heat` | media 4,2–5,2 ms, 40 > 8 ms | media 4,0 ms, 0 > 8 ms |
+| `--bench-fire` | media 4,6 ms, ~110 > 8 ms, física 6,6 ms en los peores | media 3,5 ms, 14 > 8 ms, física 1,9 ms |
+| `sim_drop` (sin ventana) | media 4,7 ms, máx. 9,7 | media 4,4 ms, máx. 10,7; se asienta a los 1 879 ticks |
+
 - **Un reparto por vóxel y tick:** el de mayor diferencia, en lugar de uno por vecino.
   Hay un 22 % menos de movimientos y el agua se asienta antes.
 - **Máscara de bricks activos** (ADR 006): un cambio solo reactiva los bricks 8³ que

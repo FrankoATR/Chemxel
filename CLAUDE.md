@@ -27,7 +27,7 @@ cargo bench -p mv_benches --bench sim_fire  # incendio de un bosque, sin ventana
 cargo run --release -- --bench-fire[=SECS]  # lo mismo en el juego
 cargo run --release -- --hot-reload         # recarga de RON también en release
 cargo run --release -- --bench-tower[=SECS] # torre con la base excavada (rígidos)
-cargo run --release -- --bench-fly --lighting=off  # (o shadows/full) coste de la iluminación
+cargo run --release -- --bench-fly --lighting=off  # (o gi/shadows/full) coste de la iluminación
 cargo run --release -- --world=NOMBRE       # partida en saves/NOMBRE (--no-save: no guardar)
 cargo run --release -- --no-save --ui=inventory   # (o wheel) abre esa pantalla al arrancar
 cargo run --release -- --no-save --spawn=-260,-1800  # empezar sobre esa columna (microvóxeles)
@@ -269,6 +269,9 @@ de shader rompe la CI, no el arranque del juego.
      cercana, y el brillo usa ruido suave más un poco de ruido por vóxel
      (`render.smooth_normals` y `color_noise`).
    - Una capa de transparencia (`material_run` mide el grosor).
+   - Iluminación global opcional (ADR 016, preset F6 «completa + GI»): un rayo de
+     rebote por píxel cada 4 frames, acumulado en un historial reproyectado (bindings
+     10–11, ping-pong en `RaymarchPass`). Sustituye `ray_ambient`.
    - Parámetros en `FrameUniform.lighting`, desde `Renderer::set_lighting`
      (ADR 010).
 3. `particles.wgsl` (ADR 015): billboards en un objetivo propio (alfa

@@ -81,12 +81,14 @@ fn run() -> anyhow::Result<()> {
             seconds_arg("--bench-tower")
                 .map(|s| bench_drop::BenchDrop::new(drop_test::Scenario::TowerCollapse, secs(s)))
         });
-    // `--lighting=full|shadows|off` starts with that preset (handy for --bench-fly).
+    // `--lighting=full|gi|shadows|off` starts with that preset (handy for
+    // --bench-fly).
     let lighting_preset = std::env::args()
         .find_map(|a| a.strip_prefix("--lighting=").map(str::to_owned))
         .map_or(0, |p| match p.as_str() {
-            "shadows" => 1,
-            "off" => 2,
+            "gi" => 1,
+            "shadows" => 2,
+            "off" => 3,
             _ => 0,
         });
     let bench = seconds_arg("--bench-fly").map(|seconds| {
