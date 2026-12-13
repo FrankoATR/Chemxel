@@ -15,6 +15,19 @@ pub(crate) struct Material {
     /// Inventory category (default: from the state, e.g. "Liquids").
     #[serde(default)]
     pub category: Option<String>,
+    /// Survival (ADR 017): seconds to break one block (16³ voxels) with the right
+    /// tool. Only solids and powders can be broken.
+    #[serde(default = "default_one")]
+    pub hardness: f32,
+    /// Tool that breaks it fastest: "pickaxe", "shovel" or "axe" (none: any).
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// Whether it cannot be broken without `tool` (stone needs a pickaxe).
+    #[serde(default)]
+    pub needs_tool: bool,
+    /// Chance that a broken voxel drops as an item; the rest is lost.
+    #[serde(default = "default_one")]
+    pub drop_chance: f32,
     /// kg/m³. Decides who sinks and who floats.
     pub density: f32,
     /// sRGB colour with alpha (0 = fully transparent).

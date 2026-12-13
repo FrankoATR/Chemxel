@@ -49,6 +49,35 @@ pub struct Transition {
     pub into: MaterialId,
 }
 
+/// Tools that break materials faster (survival, ADR 017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tool {
+    Pickaxe,
+    Shovel,
+    Axe,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 3] = [Tool::Pickaxe, Tool::Shovel, Tool::Axe];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "pickaxe" => Some(Self::Pickaxe),
+            "shovel" => Some(Self::Shovel),
+            "axe" => Some(Self::Axe),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pickaxe => "pickaxe",
+            Self::Shovel => "shovel",
+            Self::Axe => "axe",
+        }
+    }
+}
+
 /// Resolved material properties. See the crate README for units and meaning.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Material {
@@ -92,6 +121,12 @@ pub struct Material {
     pub burn_rate: f32,
     /// Share of consumed voxels that leave the burn product (the rest: air).
     pub burn_residue: f32,
+    /// Survival (ADR 017): seconds per block with the right tool, the tool, whether
+    /// it is required, and the chance a broken voxel drops.
+    pub hardness: f32,
+    pub tool: Option<Tool>,
+    pub needs_tool: bool,
+    pub drop_chance: f32,
     /// Emitted into adjacent air while burning.
     pub flame: Option<MaterialId>,
     pub flame_rate: f32,
@@ -345,6 +380,19 @@ fn resolve(
     if !(0.0..=1.0).contains(&d.burn_residue) {
         return Err(invalid("burn_residue", "must be within 0..=1"));
     }
+    if !(0.0..=1.0).contains(&d.drop_chance) {
+        return Err(invalid("drop_chance", "must be within 0..=1"));
+    }
+    if d.hardness.is_nan() || d.hardness < 0.0 {
+        return Err(invalid("hardness", "must be >= 0"));
+    }
+    let tool = match d.tool.as_deref() {
+        None => None,
+        Some(name) => Some(
+            Tool::from_name(name)
+                .ok_or_else(|| invalid("tool", "must be \"pickaxe\", \"shovel\" or \"axe\""))?,
+        ),
+    };
     if !(0.0..=1.0).contains(&d.heat_loss) {
         return Err(invalid("heat_loss", "must be within 0..=1"));
     }
@@ -416,6 +464,10 @@ fn resolve(
         ignite: transition(d.ignite_at, &d.burns_into, "ignite_at", "burns_into")?,
         burn_rate: d.burn_rate,
         burn_residue: d.burn_residue,
+        hardness: d.hardness,
+        tool,
+        needs_tool: d.needs_tool && tool.is_some(),
+        drop_chance: d.drop_chance,
         flame: reference(&d.flame, "flame")?,
         flame_rate: d.flame_rate,
     })

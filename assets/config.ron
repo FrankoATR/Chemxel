@@ -111,4 +111,17 @@
         restitution: 0.05,
         max_substeps: 16,        // per tick; bodies move <= half a voxel per substep
     ),
+    // Survival (ADR 017). New worlds use it; saves keep their own mode; --creative
+    // forces creative for the session.
+    survival: (
+        enabled: true,
+        reach: 64.0,             // break/place up to 4 m away
+        max_radius: 8.0,         // largest volume broken or filled at once (voxels)
+        hand_speed: 0.25,        // without the right tool (needs_tool: not at all)
+        group: 24,               // voxels broken or placed together
+        place_rate: 2048.0,      // voxels placed per second
+        stack_size: 4096,        // voxels per inventory stack (one block)
+        pickup_radius: 28.0,     // dropped items fly to the player from here
+        drop_lifetime: 600.0,    // seconds before a dropped item disappears
+    ),
 )

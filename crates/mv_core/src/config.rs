@@ -40,6 +40,48 @@ pub struct Config {
     pub controls: ControlsConfig,
     pub editor: EditorConfig,
     pub physics: PhysicsConfig,
+    pub survival: SurvivalConfig,
+}
+
+/// Survival mode (ADR 017). Distances in microvoxels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurvivalConfig {
+    /// Whether new worlds are survival worlds (saves keep their own mode).
+    pub enabled: bool,
+    /// How far the player can break and place.
+    pub reach: f64,
+    /// Largest brush radius (the volume broken or filled at once).
+    pub max_radius: f32,
+    /// Speed without the right tool, relative to with it (materials that need a
+    /// tool cannot be broken at all).
+    pub hand_speed: f32,
+    /// Voxels broken or placed together, one group after another.
+    pub group: u32,
+    /// Voxels placed per second while the button is held.
+    pub place_rate: f32,
+    /// Voxels in one inventory stack (4096 = one block).
+    pub stack_size: u32,
+    /// Distance at which dropped items fly to the player.
+    pub pickup_radius: f64,
+    /// Seconds before a dropped item disappears.
+    pub drop_lifetime: f32,
+}
+
+impl Default for SurvivalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            reach: 64.0,
+            max_radius: 8.0,
+            hand_speed: 0.25,
+            group: 24,
+            place_rate: 2048.0,
+            stack_size: 4096,
+            pickup_radius: 28.0,
+            drop_lifetime: 600.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -487,6 +529,21 @@ impl Config {
         }
         if !((0.0..=1.0).contains(&r.smooth_normals) && (0.0..=1.0).contains(&r.color_noise)) {
             return invalid("render.smooth_normals/color_noise", "must be within 0..=1");
+        }
+        let sv = &self.survival;
+        if !(sv.reach > 0.0
+            && sv.max_radius >= 1.0
+            && (0.0..=1.0).contains(&sv.hand_speed)
+            && sv.group > 0
+            && sv.place_rate > 0.0
+            && sv.stack_size > 0
+            && sv.pickup_radius >= 0.0
+            && sv.drop_lifetime > 0.0)
+        {
+            return invalid(
+                "survival",
+                "reach, group, place_rate, stack_size and drop_lifetime > 0; hand_speed in 0..=1",
+            );
         }
         if self.render.chunk_slot_capacity == 0 {
             return invalid("render.chunk_slot_capacity", "must be at least 1");

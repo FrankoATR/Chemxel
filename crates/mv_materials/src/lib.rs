@@ -11,5 +11,5 @@ mod registry;
 
 pub use reactions::{Reaction, ReactionSet};
 pub use registry::{
-    Material, MaterialId, MaterialRegistry, MatterState, RegistryError, Transition,
+    Material, MaterialId, MaterialRegistry, MatterState, RegistryError, Tool, Transition,
 };

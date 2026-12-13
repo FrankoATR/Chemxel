@@ -33,6 +33,10 @@ Registro de materiales y reacciones de Chemxel.
 | `name` | texto | — (obligatorio) | Identificador único |
 | `state` | `Solid` \| `Powder` \| `Liquid` \| `Gas` \| `Energy` | — (obligatorio) | Comportamiento físico |
 | `category` | texto | según `state` (`Solids`, `Powders`, `Liquids`, `Gases`, `Energy`) | Pestaña del inventario donde aparece |
+| `hardness` | s | `1` | Supervivencia (ADR 017): segundos para romper un bloque (16³ vóxeles) con la herramienta adecuada. Solo se rompen sólidos y polvos |
+| `tool` | `pickaxe` / `shovel` / `axe` | ninguna | Herramienta que lo rompe más rápido |
+| `needs_tool` | bool | `false` | Si no se puede romper sin `tool` (la piedra necesita pico) |
+| `drop_chance` | 0–1 | `1` | Probabilidad de que un vóxel roto caiga como objeto; el resto se pierde |
 | `density` | número | — (obligatorio) | kg/m³; decide quién se hunde y quién flota |
 | `color` | `(r, g, b, a)` 0–255 | — (obligatorio) | Color sRGB; `a` < 255 = translúcido |
 | `conductivity` | número | `0` | Conductividad térmica, W/(m·K) |
