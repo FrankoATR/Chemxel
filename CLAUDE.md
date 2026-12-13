@@ -31,6 +31,7 @@ cargo run --release -- --bench-fly --lighting=off  # (o gi/shadows/full) coste d
 cargo run --release -- --world=NOMBRE       # partida en saves/NOMBRE (--no-save: no guardar)
 cargo run --release -- --no-save --ui=inventory   # (o wheel) abre esa pantalla al arrancar
 cargo run --release -- --no-save --spawn=-260,-1800  # empezar sobre esa columna (microvóxeles)
+cargo run --release -- --creative           # sesión en creativo (los mundos nuevos son de supervivencia)
 ```
 
 Los benchmarks no guardan salvo con `--world=`; para pruebas, `CHEMXEL_SAVES_DIR` apunta a
@@ -55,8 +56,10 @@ crates/
   mv_physics    cuerpos rígidos de vóxeles con rapier3d (hito 6)
   mv_render     wgpu: GpuContext, Camera, GpuVolume (ventana + brickmap), raymarch, blit
   mv_game       binario: App (loop), GameWorld (streaming+subida+guardado), Editor,
-                Gui/overlay egui, Inventory (barra rápida, rueda Tab, catálogo Enter),
-                Player, FlyController, SaveSlot, InputState, BenchFly, Particles
+                Gui/overlay egui, Inventory (barra rápida, rueda Tab, mochila o
+                catálogo Enter), mining (romper/colocar por grupos), Drops (objetos
+                caídos), Player, FlyController, SaveSlot, InputState, BenchFly,
+                Particles
 benches/        paquete mv_benches (Criterion)
 assets/         config.ron, materials/*.ron, reactions/*.ron, shaders/*.wgsl
 docs/decisions/ ADRs (NNN-titulo.md)
@@ -249,10 +252,27 @@ Toda regla nueva lleva un test.
 - **Tests:** `mv_physics/src/tests.rs`, de principio a fin (torre de aceptación, viga que
   vuelca, límite de cuerpos, caída en agua).
 
+### Supervivencia (`mv_game`, ADR 017)
+
+- **Modo:** `config.survival.enabled` en los mundos nuevos y `survival` en
+  `world.ron`. Las partidas antiguas son creativas, y `--creative` y los benchmarks
+  van en creativo.
+- **`mining`:** el pincel (`Shape::Sphere` / `Cube`, tecla `V`) se convierte en un
+  `Job`:
+  - `step_break` rompe por grupos del ojo hacia el fondo, pagando `hardness` (s por
+    bloque) según `tool` / `needs_tool`, y conserva `drop_chance`;
+  - `step_place` coloca del fondo hacia el ojo a `place_rate` y para cuando se acaba
+    el inventario.
+- **`Inventory`:** `slots` (8 de barra y 24 de mochila) con `Item::Material(id,
+  count)` o `Item::Tool`; `add` / `take` / `available`, y se guarda en `items`.
+- **`drops`:** objetos caídos con gravedad, fusión, recogida por cercanía y
+  guardado. `Renderer::set_drops` los dibuja con `drops.wgsl` en la pasada de
+  partículas.
+
 ### Shaders
 
-`mv_render` valida `raymarch.wgsl`, `particles.wgsl` y `blit.wgsl` con `wgpu::naga` en
-`cargo test`. Un error
+`mv_render` valida `raymarch.wgsl`, `particles.wgsl`, `drops.wgsl` y `blit.wgsl` con
+`wgpu::naga` en `cargo test`. Un error
 de shader rompe la CI, no el arranque del juego.
 
 ### Render (`mv_render`, ADR 003 y 005)

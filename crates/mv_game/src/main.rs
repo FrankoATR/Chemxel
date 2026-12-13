@@ -4,6 +4,7 @@ mod app;
 mod bench_drop;
 mod bench_fly;
 mod drop_test;
+mod drops;
 mod editor;
 mod fly_camera;
 mod frame_timer;
@@ -13,6 +14,7 @@ mod hot_reload;
 mod input;
 mod inventory;
 mod logging;
+mod mining;
 mod overlay;
 mod particles;
 mod player;
@@ -117,6 +119,8 @@ fn run() -> anyhow::Result<()> {
             }
             config.sim.seed = h.seed;
             config.world = h.world.clone();
+            // The world keeps its mode; saves from before survival are creative.
+            config.survival.enabled = h.survival.unwrap_or(false);
         }
         tracing::info!(
             "world \"{name}\" in {} ({} saved chunks)",
@@ -128,6 +132,18 @@ fn run() -> anyhow::Result<()> {
         tracing::info!("not saving this session");
         None
     };
+    // `--creative` plays this session in creative (unlimited materials, long reach).
+    if std::env::args().any(|a| a == "--creative") || benchmark {
+        config.survival.enabled = false;
+    }
+    tracing::info!(
+        "mode: {}",
+        if config.survival.enabled {
+            "survival"
+        } else {
+            "creative"
+        }
+    );
     let mut world = game_world::GameWorld::new(&config, &registry)?;
     if let Some((slot, _)) = &save {
         world.set_store(std::sync::Arc::clone(&slot.store));

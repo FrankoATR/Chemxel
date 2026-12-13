@@ -81,6 +81,10 @@ pub struct App {
     physics: Physics,
     /// Spray, foam and sparks from falling liquids (ADR 015).
     particles: crate::particles::Particles,
+    /// Items dropped by breaking the world (survival, ADR 017).
+    drops: crate::drops::Drops,
+    /// Since the start, for animations.
+    clock: Instant,
     timestep: FixedTimestep,
     frame_timer: FrameTimer,
     camera: Camera,
@@ -138,12 +142,24 @@ impl App {
             assets,
             hot_reload,
         } = materials;
-        let editor = Editor::new(&config.editor, &registry);
-        let mut inventory = Inventory::new(&registry);
-        if let Some(h) = &header
-            && !h.hotbar.is_empty()
-        {
-            inventory.load_names(&h.hotbar, h.selected_slot, &registry);
+        let survival = config.survival.enabled.then_some(&config.survival);
+        let editor = Editor::new(&config.editor, survival, &registry);
+        let mut inventory = match survival {
+            Some(s) => Inventory::survival(&registry, s.stack_size),
+            None => Inventory::new(&registry),
+        };
+        let mut drops = crate::drops::Drops::new(
+            &registry,
+            &game_world::gpu_materials(&registry),
+            &config.survival,
+        );
+        if let Some(h) = &header {
+            if !h.items.is_empty() {
+                inventory.load_saved(&h.items, h.selected_slot, &registry);
+            } else if !h.hotbar.is_empty() && survival.is_none() {
+                inventory.load_names(&h.hotbar, h.selected_slot, &registry);
+            }
+            drops.load_saved(&h.drops, &registry);
         }
         // Spawn: where the save left the player, or a few metres above the terrain.
         let mut player = Player::new(&config.controls, &registry, glam::DVec3::ZERO);
@@ -181,6 +197,8 @@ impl App {
             sim,
             physics,
             particles,
+            drops,
+            clock: Instant::now(),
             timestep,
             frame_timer: FrameTimer::new(),
             camera,
@@ -284,8 +302,11 @@ impl App {
                     pitch: self.camera.pitch,
                     walking: self.player.walking,
                 },
-                hotbar: self.inventory.to_names(&self.registry),
+                hotbar: Vec::new(),
                 selected_slot: self.inventory.selected,
+                survival: Some(self.inventory.survival),
+                items: self.inventory.to_saved(&self.registry),
+                drops: self.drops.to_saved(&self.registry),
             };
             let slot = self
                 .save
@@ -430,6 +451,8 @@ impl App {
                 .set_materials(&game_world::gpu_materials(&registry));
             self.particles
                 .set_materials(&game_world::gpu_materials(&registry));
+            self.drops
+                .set_materials(&registry, &game_world::gpu_materials(&registry));
         }
         tracing::info!(
             "hot reload: {} materials, {} reactions",
@@ -555,12 +578,14 @@ impl App {
         }
 
         let t = Instant::now();
-        self.editor.set_material(self.inventory.current());
         let editing = !self.wheel.open && !self.inventory_screen.open;
         if !editing {
             self.editor.set_held(None);
         }
-        if let Some(edit) = self.editor.update(&mut self.world.world, &self.camera, dt) {
+        let out = self
+            .editor
+            .update(&mut self.world.world, &self.camera, dt, &mut self.inventory);
+        if let Some(edit) = out.edit {
             self.sim
                 .edited(&self.world.world, edit.min, edit.max, edit.placed);
             if edit.placed.is_some() && self.player.walking {
@@ -568,6 +593,20 @@ impl App {
                 self.player.unstick(&self.world.world);
             }
         }
+        // What breaking kept falls as items; the player picks them up (survival).
+        for (m, count, at) in out.drops {
+            self.drops.spawn(m, count, at);
+        }
+        let collector = self
+            .inventory
+            .survival
+            .then(|| self.camera.position - glam::DVec3::Y * 10.0);
+        self.drops.update(
+            dt.as_secs_f32(),
+            &self.world.world,
+            collector,
+            &mut self.inventory,
+        );
         self.stats
             .timings
             .editor
@@ -636,6 +675,7 @@ impl App {
                 registry: &self.registry,
                 cursor_grabbed: self.cursor_grabbed,
             };
+            let status = self.editor.status().map(str::to_owned);
             let editor = &mut self.editor;
             let (show_overlay, grabbed) = (self.show_overlay, self.cursor_grabbed);
             let inv = &mut self.inventory;
@@ -653,7 +693,7 @@ impl App {
                 } else if screen.open {
                     screen_closed = !inventory::screen(ctx, inv, screen, registry);
                 } else if grabbed {
-                    overlay::crosshair(ctx);
+                    overlay::crosshair(ctx, status.as_deref());
                 }
             });
             actions.close_inventory |= screen_closed;
@@ -683,6 +723,9 @@ impl App {
             .collect();
         running.renderer.set_bodies(&bodies);
         running.renderer.set_particles(self.particles.instances());
+        running
+            .renderer
+            .set_drops(self.drops.instances(), self.clock.elapsed().as_secs_f32());
 
         if running.renderer.heat_view() {
             running
@@ -825,6 +868,7 @@ impl App {
                 }
                 KeyCode::F3 => self.show_overlay = !self.show_overlay,
                 KeyCode::KeyP => self.sim.set_paused(!self.sim.is_paused()),
+                KeyCode::KeyV => self.editor.toggle_shape(),
                 KeyCode::F5 => {
                     if let Some(r) = self.running.as_mut() {
                         let on = !r.renderer.heat_view();

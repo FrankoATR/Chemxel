@@ -115,6 +115,7 @@ Partidas: `saves/<mundo>/` en la carpeta del proyecto (o `CHEMXEL_SAVES_DIR`), t
 
 ```bash
 cargo run --release -- --world=isla      # otra partida (por defecto: default)
+cargo run --release -- --creative        # esta sesión en creativo (sin límites)
 cargo run --release -- --no-save         # no guardar nada esta vez
 cargo run --release -- --spawn=-260,-1800 # empezar sobre esa columna (en microvóxeles)
 ```
@@ -144,6 +145,21 @@ Backend gráfico forzado: `WGPU_BACKEND=dx12` (o `vulkan`).
   ancla bajo el terreno, gravedad, criterio de reposo, número máximo de cuerpos. Para medir FPS reales, pon
 `vsync: false`. Para usar otra carpeta de assets: variable de entorno `CHEMXEL_ASSETS_DIR`.
 
+## Supervivencia
+
+Los mundos nuevos son de supervivencia (ADR 017); las partidas anteriores siguen en
+creativo. Empiezas con pico, pala y hacha:
+
+- **Romper:** se alcanza hasta 4 m. Cada material tiene una dureza y una herramienta
+  (la piedra necesita pico). Se rompe por grupos pequeños, del vóxel más cercano hacia
+  el fondo, y el progreso aparece bajo la mira.
+- **Objetos caídos:** de lo roto, una parte se pierde y el resto cae como cubitos con
+  el borde blanco intermitente. Al acercarte vuelan a tu inventario.
+- **Colocar:** se coloca por grupos desde el fondo hacia ti, descontando del
+  inventario, y para cuando se acaba.
+- **Ajustes:** en `assets/config.ron` (`survival`) y en cada material
+  (`hardness`, `tool`, `needs_tool`, `drop_chance`).
+
 ## Controles
 
 | Tecla | Acción |
@@ -154,12 +170,13 @@ Backend gráfico forzado: `WGPU_BACKEND=dx12` (o `vulkan`).
 | `Ctrl izq.` | Bajar (volando) |
 | `Shift` | Correr / volar más rápido |
 | `F` | Caminar ↔ volar (volando no hay colisión) |
-| `Click izq.` (mantener) | Quitar material (pincel esférico) |
-| `Click der.` (mantener) | Poner el material seleccionado (no pisa sólidos ni polvos) |
+| `Click izq.` (mantener) | Romper (supervivencia: por grupos, del más cercano al fondo, según dureza y herramienta; creativo: todo el volumen de golpe) |
+| `Click der.` (mantener) | Colocar el material seleccionado (supervivencia: por grupos, del fondo hacia ti, descontando del inventario; no pisa sólidos ni polvos) |
 | `Rueda` | Radio del pincel |
-| `1`–`8` | Casilla de la barra rápida (el material que pone el pincel) |
+| `V` | Forma del pincel: esfera ↔ cubo |
+| `1`–`8` | Casilla de la barra rápida (material o herramienta) |
 | `Tab` (mantener) | Rueda de selección: mover el ratón hacia una casilla y soltar `Tab` (o clic); `1`–`8` también |
-| `Enter` | Inventario: todos los materiales por categorías (8×8); arrastrar a la barra rápida, entre casillas o fuera para vaciar; clic derecho vacía; `Enter`/`Esc` cierra |
+| `Enter` | Inventario. Supervivencia: mochila de 24 casillas sobre la barra, arrastrar entre casillas. Creativo: todos los materiales por categorías (8×8); arrastrar a la barra rápida, entre casillas o fuera para vaciar; clic derecho vacía. `Enter`/`Esc` cierra |
 | `F3` | Mostrar/ocultar el overlay de depuración (con los escenarios "Drop 100k sand + water", "Lava on ice", "Forest fire" y "Tower collapse") |
 | `P` | Pausar/reanudar la simulación |
 | `F5` | Vista de calor (azul frío · gris ambiente · amarillo 100 °C · naranja · blanco) |

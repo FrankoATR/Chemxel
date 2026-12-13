@@ -42,7 +42,7 @@ struct Frame {
     sun_dir: vec4<f32>,     // xyz: direction towards the sun (normalised)
     brush: vec4<f32>,       // xyz: brush centre (volume-relative), w: radius (<= 0: none)
     fog: vec4<f32>,         // x: k, y: start s in 1 - exp(-((t - s) * k)^2), z: ambient °C
-    volume_dims: vec4<u32>, // xyz: volume size in chunks, w: flags (bit 0: heat view)
+    volume_dims: vec4<u32>, // xyz: volume size in chunks, w: flags (bit 0: heat view, bit 1: cube brush)
     bodies: vec4<u32>,      // x: number of rigid bodies
     // x: shadow distance (0 = off), y: AO strength (0 = off), z: normal smoothing
     // (0 = flat faces), w: per-voxel colour noise (1 = full)
@@ -945,10 +945,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             color = heat * (0.55 + 0.45 * face) * 2.0;
         }
 
-        // Brush preview: tint voxels inside the brush sphere.
+        // Brush preview: tint voxels inside the brush sphere (or cube).
         if !s.is_body && frame.brush.w > 0.0 {
             let d = vec3<f32>(s.voxel) + 0.5 - frame.brush.xyz;
-            if dot(d, d) <= frame.brush.w * frame.brush.w {
+            let cube = (frame.volume_dims.w & 2u) != 0u;
+            let inside = select(dot(d, d) <= frame.brush.w * frame.brush.w,
+                                all(abs(d) <= vec3<f32>(floor(frame.brush.w) + 0.01)), cube);
+            if inside {
                 color = mix(color, vec3<f32>(1.0, 0.85, 0.3), 0.35);
             }
         }

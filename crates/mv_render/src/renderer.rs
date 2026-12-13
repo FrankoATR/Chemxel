@@ -10,7 +10,7 @@ use crate::camera::Camera;
 use crate::context::{GpuContext, SurfaceSize};
 use crate::gpu_volume::{GpuVolume, MaterialGpu, UploadStats, VolumeDesc, VolumeStats};
 use crate::heat::{HeatField, HeatVolume};
-use crate::particles::{ParticleGpu, ParticlePass};
+use crate::particles::{DropGpu, ParticleGpu, ParticlePass};
 use crate::raymarch::{FrameUniform, RaymarchPass};
 
 /// Per-frame information returned to the caller (for overlays and logs).
@@ -25,6 +25,8 @@ pub struct FrameStats {
 pub struct BrushPreview {
     pub center: DVec3,
     pub radius: f32,
+    /// A cube of half edge `radius` instead of a sphere.
+    pub cube: bool,
 }
 
 /// What an overlay (e.g. the debug UI) needs to draw on top of the frame.
@@ -50,6 +52,9 @@ pub struct Renderer {
     particles: ParticlePass,
     /// Scratch buffer for the particles converted to the GPU layout.
     particle_scratch: Vec<ParticleGpu>,
+    drop_scratch: Vec<DropGpu>,
+    /// Seconds, for animations (the blinking outline of dropped items).
+    time: f32,
     heat_view: bool,
     ambient: f32,
     sun_dir: Vec3,
@@ -67,6 +72,17 @@ pub struct Renderer {
 /// takes a new sample one frame in four, so the result averages about its last
 /// 1/GI_BLEND samples, over 4/GI_BLEND frames (ADR 016).
 const GI_BLEND: f32 = 0.2;
+
+/// A dropped item to draw this frame (ADR 017).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropInstance {
+    /// Centre in world microvoxels.
+    pub position: DVec3,
+    /// Half the edge of its cube, in voxels.
+    pub half: f32,
+    /// Linear RGB.
+    pub color: [f32; 4],
+}
 
 /// A particle to draw this frame (ADR 015).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,6 +160,8 @@ impl Renderer {
             bodies,
             particles,
             particle_scratch: Vec::new(),
+            drop_scratch: Vec::new(),
+            time: 0.0,
             heat_view: false,
             ambient: 20.0,
             sun_dir: Lighting::default().sun_dir.normalize(),
@@ -186,6 +204,23 @@ impl Renderer {
             self.raymarch.output_view(),
             self.particles.target(),
         );
+    }
+
+    /// Dropped items to draw from now on (ADR 017), and the time in seconds for
+    /// their blinking outline.
+    pub fn set_drops(&mut self, drops: &[DropInstance], time: f32) {
+        let origin = self.volume.origin().origin().0.as_dvec3();
+        self.time = time;
+        self.drop_scratch.clear();
+        self.drop_scratch.extend(drops.iter().map(|d| {
+            let c = (d.position - origin).as_vec3();
+            DropGpu {
+                pos_half: [c.x, c.y, c.z, d.half],
+                color: d.color,
+            }
+        }));
+        self.particles
+            .set_drops(&self.ctx.queue, &self.drop_scratch);
     }
 
     /// Particles to draw from now on (ADR 015), in world coordinates.
@@ -348,6 +383,7 @@ impl Renderer {
             camera.up(),
         ));
         let prev = ((pp - origin).as_vec3(), pf, pr, pu);
+        let brush_cube = brush.is_some_and(|b| b.cube);
         let brush = brush.map_or([0.0; 4], |b| {
             let c = (b.center - origin).as_vec3();
             [c.x, c.y, c.z, b.radius]
@@ -366,7 +402,12 @@ impl Renderer {
             sun_dir: v4(self.sun_dir),
             brush,
             fog: [self.fog_k, self.fog_start, self.ambient, 0.0],
-            volume_dims: [dims.x, dims.y, dims.z, u32::from(self.heat_view)],
+            volume_dims: [
+                dims.x,
+                dims.y,
+                dims.z,
+                u32::from(self.heat_view) | (u32::from(brush_cube) << 1),
+            ],
             bodies: [self.bodies.count(), 0, 0, 0],
             lighting: [
                 self.lighting.shadow_distance.max(0.0),
@@ -378,7 +419,7 @@ impl Renderer {
                 self.lighting.gi_distance.max(0.0),
                 GI_BLEND,
                 self.frame_index as f32,
-                0.0,
+                self.time,
             ],
             prev_pos: v4(prev.0),
             prev_forward: v4(prev.1),

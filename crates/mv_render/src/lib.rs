@@ -23,7 +23,9 @@ pub use gpu_volume::{
     VolumeDesc, VolumeStats,
 };
 pub use heat::HeatField;
-pub use renderer::{BrushPreview, FrameStats, Lighting, OverlayTarget, ParticleInstance, Renderer};
+pub use renderer::{
+    BrushPreview, DropInstance, FrameStats, Lighting, OverlayTarget, ParticleInstance, Renderer,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -68,6 +70,11 @@ mod shader_tests {
     #[test]
     fn blit_shader_is_valid() {
         validate("blit.wgsl", crate::blit::SHADER);
+    }
+
+    #[test]
+    fn drops_shader_is_valid() {
+        validate("drops.wgsl", crate::particles::DROPS_SHADER);
     }
 
     #[test]

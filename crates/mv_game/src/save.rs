@@ -35,11 +35,21 @@ pub struct SaveHeader {
     pub tick: u64,
     pub player: PlayerState,
     /// Hotbar contents by material name, and the selected slot (absent in saves
-    /// from before the inventory: the defaults are used).
+    /// from before the inventory: the defaults are used). Only read: newer saves
+    /// write `items`.
     #[serde(default)]
     pub hotbar: Vec<Option<String>>,
     #[serde(default)]
     pub selected_slot: usize,
+    /// Survival world (ADR 017); absent in older saves, which are creative.
+    #[serde(default)]
+    pub survival: Option<bool>,
+    /// Every inventory slot (hotbar, then backpack) with its amount.
+    #[serde(default)]
+    pub items: Vec<Option<crate::inventory::SavedItem>>,
+    /// Dropped items lying in the world.
+    #[serde(default)]
+    pub drops: Vec<crate::drops::SavedDrop>,
 }
 
 /// An open save slot.
@@ -137,6 +147,20 @@ mod tests {
             },
             hotbar: vec![Some("stone".to_owned()), None],
             selected_slot: 3,
+            survival: Some(true),
+            items: vec![
+                Some(crate::inventory::SavedItem {
+                    name: "tool:pickaxe".to_owned(),
+                    count: 1,
+                }),
+                None,
+            ],
+            drops: vec![crate::drops::SavedDrop {
+                name: "stone".to_owned(),
+                count: 12,
+                pos: [1.5, 2.5, 3.5],
+                age: 4.0,
+            }],
         };
         slot.write_header(&header).unwrap();
         assert_eq!(slot.load_header().unwrap(), Some(header.clone()));

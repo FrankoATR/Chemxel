@@ -1,55 +1,109 @@
-//! Inventory: an 8-slot hotbar, a GTA-style selection wheel (hold `Tab`) and a
-//! creative catalogue screen (`Enter`) with category tabs and drag and drop.
+//! Inventory: an 8-slot hotbar, a GTA-style selection wheel (hold `Tab`) and an
+//! inventory screen (`Enter`).
 //!
-//! * The **hotbar** holds what the brush places; `1`–`8` select a slot.
+//! * The **hotbar** holds what the player uses: materials the brush places and, in
+//!   survival, tools (ADR 017); `1`–`8` select a slot.
 //! * The **wheel** shows the 8 slots in a ring while `Tab` is held. The direction
 //!   of the mouse movement since it opened (from wherever the view was) highlights
 //!   a slot; releasing `Tab` (or clicking) picks it.
-//! * The **catalogue** lists every material by category (tabs on the left, 8×8
-//!   pages) above the hotbar row. Drag from the catalogue onto a slot to put it
-//!   there, between slots to swap them, out of the hotbar to clear a slot.
-//!   Clicking an item puts it in the selected slot; right-clicking a slot clears it.
+//! * **Creative:** the screen is a catalogue of every material by category (tabs on
+//!   the left, 8×8 pages) above the hotbar row; amounts are unlimited. Drag from
+//!   the catalogue onto a slot to put it there, between slots to swap them, out of
+//!   the hotbar to clear a slot.
+//! * **Survival:** materials come in counted stacks (voxels) gathered by breaking
+//!   the world; the screen shows a 24-slot backpack above the hotbar, and items
+//!   are dragged between any two slots.
 
 use std::sync::Arc;
 
 use glam::Vec2;
-use mv_materials::{MaterialId, MaterialRegistry};
+use mv_materials::{MaterialId, MaterialRegistry, Tool};
+use serde::{Deserialize, Serialize};
 
 /// Hotbar slots (and wheel sectors).
 pub const SLOTS: usize = 8;
+/// Backpack slots (survival), after the hotbar in [`Inventory::slots`].
+pub const BAG: usize = 24;
+pub const TOTAL: usize = SLOTS + BAG;
 /// Catalogue page: 8 × 8 items.
 const PAGE: usize = 64;
 const ALL: &str = "All";
 
-/// What the default hotbar holds, by name (missing materials are skipped).
+/// What the default creative hotbar holds, by name (missing materials are skipped).
 const DEFAULT_HOTBAR: [&str; SLOTS] = [
     "stone", "dirt", "sand", "water", "lava", "wood", "fire", "acid",
 ];
 
+/// One inventory slot's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    /// A material and how many voxels of it (ignored in creative: unlimited).
+    Material(MaterialId, u32),
+    Tool(Tool),
+}
+
+impl Item {
+    pub fn material(self) -> Option<MaterialId> {
+        match self {
+            Self::Material(m, _) => Some(m),
+            Self::Tool(_) => None,
+        }
+    }
+}
+
+/// An item as saved in `world.ron`: a material name, or `tool:<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedItem {
+    pub name: String,
+    #[serde(default)]
+    pub count: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Inventory {
-    pub hotbar: [Option<MaterialId>; SLOTS],
+    /// The hotbar (`0..SLOTS`) and the backpack (`SLOTS..TOTAL`).
+    pub slots: [Option<Item>; TOTAL],
     pub selected: usize,
+    /// Survival: counted stacks, tools, a backpack (ADR 017). Creative: unlimited
+    /// materials from the catalogue.
+    pub survival: bool,
+    /// Voxels per stack (survival).
+    pub stack: u32,
     /// (name, items), "All" first, then categories in order of first appearance.
     categories: Vec<(String, Vec<MaterialId>)>,
 }
 
 impl Inventory {
+    /// A creative inventory with the default hotbar.
     pub fn new(registry: &MaterialRegistry) -> Self {
         let mut inv = Self {
-            hotbar: [None; SLOTS],
+            slots: [None; TOTAL],
             selected: 0,
+            survival: false,
+            stack: 4096,
             categories: Vec::new(),
         };
         inv.set_materials(registry);
-        for (slot, name) in inv.hotbar.iter_mut().zip(DEFAULT_HOTBAR) {
-            *slot = registry.id(name);
+        for (slot, name) in inv.slots.iter_mut().zip(DEFAULT_HOTBAR) {
+            *slot = registry.id(name).map(|m| Item::Material(m, 0));
         }
         inv
     }
 
-    /// Rebuilds the catalogue (after a hot reload). Hotbar items that no longer
-    /// exist are cleared.
+    /// A survival inventory: the three tools, nothing else.
+    pub fn survival(registry: &MaterialRegistry, stack: u32) -> Self {
+        let mut inv = Self::new(registry);
+        inv.survival = true;
+        inv.stack = stack.max(1);
+        inv.slots = [None; TOTAL];
+        for (slot, tool) in inv.slots.iter_mut().zip(Tool::ALL) {
+            *slot = Some(Item::Tool(tool));
+        }
+        inv
+    }
+
+    /// Rebuilds the catalogue (after a hot reload). Items that no longer exist are
+    /// cleared.
     pub fn set_materials(&mut self, registry: &MaterialRegistry) {
         let mut categories: Vec<(String, Vec<MaterialId>)> = vec![(ALL.to_owned(), Vec::new())];
         for (id, m) in registry.iter() {
@@ -63,8 +117,11 @@ impl Inventory {
             }
         }
         self.categories = categories;
-        for slot in &mut self.hotbar {
-            if slot.is_some_and(|m| m.index() >= registry.len()) {
+        for slot in &mut self.slots {
+            if slot
+                .and_then(Item::material)
+                .is_some_and(|m| m.index() >= registry.len())
+            {
                 *slot = None;
             }
         }
@@ -75,8 +132,79 @@ impl Inventory {
     }
 
     /// What the selected slot holds.
-    pub fn current(&self) -> Option<MaterialId> {
-        self.hotbar[self.selected]
+    pub fn current(&self) -> Option<Item> {
+        self.slots[self.selected]
+    }
+
+    /// The material in the selected slot, if any.
+    pub fn current_material(&self) -> Option<MaterialId> {
+        self.current().and_then(Item::material)
+    }
+
+    /// The tool in the selected slot, if any.
+    pub fn current_tool(&self) -> Option<Tool> {
+        match self.current() {
+            Some(Item::Tool(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Voxels the selected slot can place (creative: unlimited).
+    pub fn available(&self) -> u32 {
+        match self.current() {
+            Some(Item::Material(_, n)) if self.survival => n,
+            Some(Item::Material(..)) => u32::MAX,
+            _ => 0,
+        }
+    }
+
+    /// Takes up to `n` voxels from the selected slot (survival; creative takes
+    /// nothing away). Returns how many were taken.
+    pub fn take(&mut self, n: u32) -> u32 {
+        let survival = self.survival;
+        let slot = &mut self.slots[self.selected];
+        match slot {
+            Some(Item::Material(_, count)) if survival => {
+                let taken = n.min(*count);
+                *count -= taken;
+                if *count == 0 {
+                    *slot = None;
+                }
+                taken
+            }
+            Some(Item::Material(..)) => n,
+            _ => 0,
+        }
+    }
+
+    /// Adds `count` voxels of `m` (survival): first onto stacks of it, then into
+    /// empty slots, hotbar first. Returns what did not fit.
+    pub fn add(&mut self, m: MaterialId, mut count: u32) -> u32 {
+        let stack = self.stack;
+        for slot in self.slots.iter_mut() {
+            if let Some(Item::Material(sm, n)) = slot
+                && *sm == m
+                && *n < stack
+            {
+                let put = count.min(stack - *n);
+                *n += put;
+                count -= put;
+                if count == 0 {
+                    return 0;
+                }
+            }
+        }
+        for slot in self.slots.iter_mut() {
+            if slot.is_none() {
+                let put = count.min(stack);
+                *slot = Some(Item::Material(m, put));
+                count -= put;
+                if count == 0 {
+                    return 0;
+                }
+            }
+        }
+        count
     }
 
     pub fn select(&mut self, slot: usize) {
@@ -85,42 +213,76 @@ impl Inventory {
         }
     }
 
-    pub fn assign(&mut self, slot: usize, item: MaterialId) {
-        if slot < SLOTS {
-            self.hotbar[slot] = Some(item);
+    /// Puts material `m` in `slot` (creative catalogue).
+    pub fn assign(&mut self, slot: usize, m: MaterialId) {
+        if slot < TOTAL {
+            self.slots[slot] = Some(Item::Material(m, 0));
         }
     }
 
     /// Moves slot `from` to `to`, swapping their contents.
     pub fn swap(&mut self, from: usize, to: usize) {
-        if from < SLOTS && to < SLOTS {
-            self.hotbar.swap(from, to);
+        if from < TOTAL && to < TOTAL {
+            self.slots.swap(from, to);
         }
     }
 
     pub fn clear(&mut self, slot: usize) {
-        if slot < SLOTS {
-            self.hotbar[slot] = None;
+        if slot < TOTAL {
+            self.slots[slot] = None;
         }
     }
 
-    /// Hotbar as material names, for the save file.
-    pub fn to_names(&self, registry: &MaterialRegistry) -> Vec<Option<String>> {
-        self.hotbar
+    /// All slots, for the save file.
+    pub fn to_saved(&self, registry: &MaterialRegistry) -> Vec<Option<SavedItem>> {
+        self.slots
             .iter()
-            .map(|s| s.map(|m| registry.get(m).name.clone()))
+            .map(|s| {
+                s.map(|item| match item {
+                    Item::Material(m, count) => SavedItem {
+                        name: registry.get(m).name.clone(),
+                        count,
+                    },
+                    Item::Tool(t) => SavedItem {
+                        name: format!("tool:{}", t.name()),
+                        count: 1,
+                    },
+                })
+            })
             .collect()
     }
 
-    /// Restores a saved hotbar (unknown names become empty slots).
+    /// Restores saved slots (unknown names become empty slots).
+    pub fn load_saved(
+        &mut self,
+        items: &[Option<SavedItem>],
+        selected: usize,
+        registry: &MaterialRegistry,
+    ) {
+        self.slots = [None; TOTAL];
+        for (slot, saved) in self.slots.iter_mut().zip(items) {
+            *slot = saved
+                .as_ref()
+                .and_then(|s| match s.name.strip_prefix("tool:") {
+                    Some(t) => Tool::from_name(t).map(Item::Tool),
+                    None => registry.id(&s.name).map(|m| Item::Material(m, s.count)),
+                });
+        }
+        self.select(selected.min(SLOTS - 1));
+    }
+
+    /// Restores a hotbar saved by name before counts existed (creative saves).
     pub fn load_names(
         &mut self,
         names: &[Option<String>],
         selected: usize,
         registry: &MaterialRegistry,
     ) {
-        for (slot, name) in self.hotbar.iter_mut().zip(names) {
-            *slot = name.as_deref().and_then(|n| registry.id(n));
+        for (slot, name) in self.slots.iter_mut().zip(names) {
+            *slot = name
+                .as_deref()
+                .and_then(|n| registry.id(n))
+                .map(|m| Item::Material(m, 0));
         }
         self.select(selected.min(SLOTS - 1));
     }
@@ -182,7 +344,7 @@ pub fn sector(v: Vec2, dead_zone: f32) -> Option<usize> {
     Some(((angle / step).round() as usize) % SLOTS)
 }
 
-/// UI state of the catalogue screen.
+/// UI state of the inventory screen.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Screen {
     pub open: bool,
@@ -196,7 +358,7 @@ impl Screen {
     }
 }
 
-/// Something being dragged in the catalogue screen.
+/// Something being dragged in the inventory screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Drag {
     Catalogue(MaterialId),
@@ -208,14 +370,76 @@ fn color(registry: &MaterialRegistry, m: MaterialId) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
-/// Paints one slot (empty or with an item) in `rect`.
+fn item_name(registry: &MaterialRegistry, item: Item) -> String {
+    match item {
+        Item::Material(m, _) => registry.get(m).name.clone(),
+        Item::Tool(t) => t.name().to_owned(),
+    }
+}
+
+/// A short amount: 950, 4.1k.
+fn amount(n: u32) -> String {
+    if n >= 1000 {
+        format!("{:.1}k", n as f32 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Draws a tool icon (a handle and a head) in `rect`.
+fn paint_tool(painter: &egui::Painter, rect: egui::Rect, tool: Tool) {
+    let c = rect.center();
+    let s = rect.width() * 0.32;
+    let wood = egui::Stroke::new(rect.width() * 0.07, egui::Color32::from_rgb(150, 105, 60));
+    let metal = egui::Stroke::new(rect.width() * 0.09, egui::Color32::from_rgb(200, 205, 215));
+    // Diagonal handle.
+    painter.line_segment(
+        [c + egui::vec2(-s, s), c + egui::vec2(s * 0.6, -s * 0.6)],
+        wood,
+    );
+    let tip = c + egui::vec2(s * 0.6, -s * 0.6);
+    match tool {
+        Tool::Pickaxe => {
+            painter.line_segment(
+                [
+                    tip + egui::vec2(-s * 0.8, -s * 0.3),
+                    tip + egui::vec2(s * 0.3, s * 0.8),
+                ],
+                metal,
+            );
+        }
+        Tool::Shovel => {
+            painter.circle_filled(
+                tip + egui::vec2(s * 0.15, -s * 0.15),
+                s * 0.38,
+                egui::Color32::from_rgb(200, 205, 215),
+            );
+        }
+        Tool::Axe => {
+            let head = [
+                tip + egui::vec2(-s * 0.2, -s * 0.4),
+                tip + egui::vec2(s * 0.5, -s * 0.2),
+                tip + egui::vec2(s * 0.2, s * 0.5),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                head.to_vec(),
+                egui::Color32::from_rgb(200, 205, 215),
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+}
+
+/// Paints one slot (empty or with an item) in `rect`. `counted`: show amounts
+/// (survival).
 fn paint_slot(
     painter: &egui::Painter,
     rect: egui::Rect,
-    item: Option<MaterialId>,
+    item: Option<Item>,
     registry: &MaterialRegistry,
     highlight: bool,
     label: Option<&str>,
+    counted: bool,
 ) {
     let bg = if highlight {
         egui::Color32::from_rgba_unmultiplied(255, 230, 140, 90)
@@ -228,22 +452,48 @@ fn paint_slot(
         egui::Stroke::new(1.0, egui::Color32::from_white_alpha(60))
     };
     painter.rect(rect, 6.0, bg, stroke, egui::StrokeKind::Inside);
-    if let Some(m) = item {
-        let swatch = rect.shrink(rect.width() * 0.2);
-        painter.rect_filled(
-            swatch.translate(egui::vec2(0.0, -rect.height() * 0.06)),
-            4.0,
-            color(registry, m),
-        );
-        let name = &registry.get(m).name;
-        let font = egui::FontId::proportional((rect.width() * 0.2).clamp(9.0, 13.0));
-        painter.text(
-            rect.center_bottom() - egui::vec2(0.0, 2.0),
-            egui::Align2::CENTER_BOTTOM,
-            name,
-            font,
-            egui::Color32::WHITE,
-        );
+    let font = egui::FontId::proportional((rect.width() * 0.2).clamp(9.0, 13.0));
+    match item {
+        Some(Item::Material(m, n)) => {
+            let swatch = rect.shrink(rect.width() * 0.2);
+            painter.rect_filled(
+                swatch.translate(egui::vec2(0.0, -rect.height() * 0.06)),
+                4.0,
+                color(registry, m),
+            );
+            painter.text(
+                rect.center_bottom() - egui::vec2(0.0, 2.0),
+                egui::Align2::CENTER_BOTTOM,
+                &registry.get(m).name,
+                font,
+                egui::Color32::WHITE,
+            );
+            if counted {
+                painter.text(
+                    rect.right_top() + egui::vec2(-4.0, 2.0),
+                    egui::Align2::RIGHT_TOP,
+                    amount(n),
+                    egui::FontId::monospace(11.0),
+                    egui::Color32::from_rgb(255, 240, 180),
+                );
+            }
+        }
+        Some(Item::Tool(t)) => {
+            paint_tool(
+                painter,
+                rect.shrink(rect.width() * 0.1)
+                    .translate(egui::vec2(0.0, -rect.height() * 0.06)),
+                t,
+            );
+            painter.text(
+                rect.center_bottom() - egui::vec2(0.0, 2.0),
+                egui::Align2::CENTER_BOTTOM,
+                t.name(),
+                font,
+                egui::Color32::WHITE,
+            );
+        }
+        None => {}
     }
     if let Some(label) = label {
         painter.text(
@@ -278,10 +528,11 @@ pub fn hud(ctx: &egui::Context, inv: &Inventory, registry: &MaterialRegistry) {
         paint_slot(
             &painter,
             rect,
-            inv.hotbar[i],
+            inv.slots[i],
             registry,
             i == inv.selected,
             Some(&(i + 1).to_string()),
+            inv.survival,
         );
     }
 }
@@ -340,27 +591,49 @@ pub fn wheel(ctx: &egui::Context, inv: &Inventory, wheel: &Wheel, registry: &Mat
         ));
         let c = point(mid, (inner + outer) * 0.5);
         let item_rect = egui::Rect::from_center_size(c, egui::vec2(58.0, 58.0));
-        if let Some(m) = inv.hotbar[i] {
-            painter.rect_filled(
-                item_rect.shrink(12.0).translate(egui::vec2(0.0, -6.0)),
-                5.0,
-                color(registry, m),
-            );
-            painter.text(
-                c + egui::vec2(0.0, 24.0),
-                egui::Align2::CENTER_CENTER,
-                &registry.get(m).name,
-                egui::FontId::proportional(14.0),
-                egui::Color32::WHITE,
-            );
-        } else {
-            painter.text(
-                c,
-                egui::Align2::CENTER_CENTER,
-                "empty",
-                egui::FontId::proportional(13.0),
-                egui::Color32::from_white_alpha(120),
-            );
+        match inv.slots[i] {
+            Some(Item::Material(m, n)) => {
+                painter.rect_filled(
+                    item_rect.shrink(12.0).translate(egui::vec2(0.0, -6.0)),
+                    5.0,
+                    color(registry, m),
+                );
+                let label = if inv.survival {
+                    format!("{} ×{}", registry.get(m).name, amount(n))
+                } else {
+                    registry.get(m).name.clone()
+                };
+                painter.text(
+                    c + egui::vec2(0.0, 24.0),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(14.0),
+                    egui::Color32::WHITE,
+                );
+            }
+            Some(Item::Tool(t)) => {
+                paint_tool(
+                    &painter,
+                    item_rect.shrink(6.0).translate(egui::vec2(0.0, -6.0)),
+                    t,
+                );
+                painter.text(
+                    c + egui::vec2(0.0, 24.0),
+                    egui::Align2::CENTER_CENTER,
+                    t.name(),
+                    egui::FontId::proportional(14.0),
+                    egui::Color32::WHITE,
+                );
+            }
+            None => {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    "empty",
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::from_white_alpha(120),
+                );
+            }
         }
         painter.text(
             point(mid, outer - 14.0),
@@ -371,7 +644,7 @@ pub fn wheel(ctx: &egui::Context, inv: &Inventory, wheel: &Wheel, registry: &Mat
         );
     }
     let pick = highlighted.unwrap_or(inv.selected);
-    let name = inv.hotbar[pick].map_or("empty", |m| registry.get(m).name.as_str());
+    let name = inv.slots[pick].map_or_else(|| "empty".to_owned(), |item| item_name(registry, item));
     painter.text(
         center,
         egui::Align2::CENTER_CENTER,
@@ -392,10 +665,11 @@ pub fn wheel(ctx: &egui::Context, inv: &Inventory, wheel: &Wheel, registry: &Mat
 fn slot_widget(
     ui: &mut egui::Ui,
     size: f32,
-    item: Option<MaterialId>,
+    item: Option<Item>,
     registry: &MaterialRegistry,
     highlight: bool,
     label: Option<&str>,
+    counted: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     let hovered = response.hovered();
@@ -406,14 +680,16 @@ fn slot_widget(
         registry,
         highlight || hovered,
         label,
+        counted,
     );
     match item {
-        Some(m) => response.on_hover_text(&registry.get(m).name),
+        Some(item) => response.on_hover_text(item_name(registry, item)),
         None => response,
     }
 }
 
-/// The catalogue screen (`Enter`). Returns false when the user closed it.
+/// The inventory screen (`Enter`): the catalogue in creative, the backpack in
+/// survival. Returns false when the user closed it.
 pub fn screen(
     ctx: &egui::Context,
     inv: &mut Inventory,
@@ -428,6 +704,17 @@ pub fn screen(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .open(&mut open)
         .show(ctx, |ui| {
+            if inv.survival {
+                ui.label("Backpack");
+                slot_rows(ui, inv, registry, size, SLOTS..TOTAL);
+                ui.add_space(6.0);
+                ui.separator();
+                ui.label("Hotbar (Tab wheel · 1–8)");
+                slot_rows(ui, inv, registry, size, 0..SLOTS);
+                ui.add_space(4.0);
+                ui.small("Drag between slots to move or swap items · click a hotbar slot to select it · Enter/Esc closes");
+                return;
+            }
             ui.horizontal_top(|ui| {
                 // Category tabs.
                 ui.vertical(|ui| {
@@ -457,7 +744,7 @@ pub fn screen(
                                         Some(m) => {
                                             let id = egui::Id::unique(("cat", m.0));
                                             let r = ui.dnd_drag_source(id, Drag::Catalogue(m), |ui| {
-                                                slot_widget(ui, size, Some(m), registry, false, None)
+                                                slot_widget(ui, size, Some(Item::Material(m, 0)), registry, false, None, false)
                                             });
                                             if r.inner.clicked() {
                                                 let s = inv.selected;
@@ -465,7 +752,7 @@ pub fn screen(
                                             }
                                         }
                                         None => {
-                                            slot_widget(ui, size, None, registry, false, None);
+                                            slot_widget(ui, size, None, registry, false, None, false);
                                         }
                                     }
                                 }
@@ -492,7 +779,7 @@ pub fn screen(
                     ui.add_space(6.0);
                     ui.separator();
                     ui.label("Hotbar (Tab wheel · 1–8)");
-                    hotbar_row(ui, inv, registry, size);
+                    slot_rows(ui, inv, registry, size, 0..SLOTS);
                 });
             });
             ui.add_space(4.0);
@@ -501,38 +788,65 @@ pub fn screen(
     open
 }
 
-/// The 8 hotbar slots inside the catalogue screen, as drag sources and targets.
-fn hotbar_row(ui: &mut egui::Ui, inv: &mut Inventory, registry: &MaterialRegistry, size: f32) {
+/// Slots `range` in rows of 8, as drag sources and targets (hotbar slots are also
+/// selectable; in creative, right-click clears a slot).
+fn slot_rows(
+    ui: &mut egui::Ui,
+    inv: &mut Inventory,
+    registry: &MaterialRegistry,
+    size: f32,
+    range: std::ops::Range<usize>,
+) {
     let mut action: Option<(usize, Arc<Drag>)> = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for i in 0..SLOTS {
-            let item = inv.hotbar[i];
-            let label = (i + 1).to_string();
-            let selected = i == inv.selected;
-            let response = if item.is_some() {
-                let r = ui.dnd_drag_source(egui::Id::unique(("slot", i)), Drag::Slot(i), |ui| {
-                    slot_widget(ui, size, item, registry, selected, Some(&label))
-                });
-                if r.inner.clicked() {
-                    inv.select(i);
+    let counted = inv.survival;
+    for row in range.clone().step_by(SLOTS) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for i in row..(row + SLOTS).min(range.end) {
+                let item = inv.slots[i];
+                let label = (i < SLOTS).then(|| (i + 1).to_string());
+                let selected = i == inv.selected;
+                let response = if item.is_some() {
+                    let r =
+                        ui.dnd_drag_source(egui::Id::unique(("slot", i)), Drag::Slot(i), |ui| {
+                            slot_widget(
+                                ui,
+                                size,
+                                item,
+                                registry,
+                                selected,
+                                label.as_deref(),
+                                counted,
+                            )
+                        });
+                    if r.inner.clicked() {
+                        inv.select(i);
+                    }
+                    if r.inner.secondary_clicked() && !inv.survival {
+                        inv.clear(i);
+                    }
+                    r.response.union(r.inner)
+                } else {
+                    let r = slot_widget(
+                        ui,
+                        size,
+                        None,
+                        registry,
+                        selected,
+                        label.as_deref(),
+                        counted,
+                    );
+                    if r.clicked() {
+                        inv.select(i);
+                    }
+                    r
+                };
+                if let Some(drag) = response.dnd_release_payload::<Drag>() {
+                    action = Some((i, drag));
                 }
-                if r.inner.secondary_clicked() {
-                    inv.clear(i);
-                }
-                r.response.union(r.inner)
-            } else {
-                let r = slot_widget(ui, size, None, registry, selected, Some(&label));
-                if r.clicked() {
-                    inv.select(i);
-                }
-                r
-            };
-            if let Some(drag) = response.dnd_release_payload::<Drag>() {
-                action = Some((i, drag));
             }
-        }
-    });
+        });
+    }
     if let Some((target, drag)) = action {
         match *drag {
             Drag::Catalogue(m) => inv.assign(target, m),
@@ -566,10 +880,11 @@ mod tests {
         let names: Vec<&str> = inv.categories().iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(names, ["All", "Terrain", "Liquids", "Energy"]);
         assert_eq!(inv.categories()[0].1.len(), 4, "everything but air");
-        assert_eq!(inv.hotbar[0], reg.id("stone"));
-        assert_eq!(inv.hotbar[1], None, "no dirt in this registry");
-        assert_eq!(inv.hotbar[3], reg.id("water"));
-        assert_eq!(inv.current(), reg.id("stone"));
+        assert_eq!(inv.slots[0].and_then(Item::material), reg.id("stone"));
+        assert_eq!(inv.slots[1], None, "no dirt in this registry");
+        assert_eq!(inv.slots[3].and_then(Item::material), reg.id("water"));
+        assert_eq!(inv.current_material(), reg.id("stone"));
+        assert_eq!(inv.available(), u32::MAX, "creative: unlimited");
     }
 
     #[test]
@@ -579,19 +894,49 @@ mod tests {
         let sand = reg.id("sand").unwrap();
         inv.assign(1, sand);
         inv.swap(1, 7);
-        assert_eq!(inv.hotbar[7], Some(sand));
+        assert_eq!(inv.slots[7], Some(Item::Material(sand, 0)));
         assert_eq!(
-            inv.hotbar[1], None,
+            inv.slots[1], None,
             "swapped with slot 8 (acid is not in this registry)"
         );
         inv.clear(0);
         inv.select(7);
-        assert_eq!(inv.current(), Some(sand));
-        let saved = inv.to_names(&reg);
+        assert_eq!(inv.current_material(), Some(sand));
+        let saved = inv.to_saved(&reg);
         let mut other = Inventory::new(&reg);
-        other.load_names(&saved, 7, &reg);
-        assert_eq!(other.hotbar, inv.hotbar);
+        other.load_saved(&saved, 7, &reg);
+        assert_eq!(other.slots, inv.slots);
         assert_eq!(other.selected, 7);
+    }
+
+    #[test]
+    fn survival_stacks_fill_take_and_save_with_tools() {
+        let reg = registry();
+        let mut inv = Inventory::survival(&reg, 100);
+        assert_eq!(inv.current_tool(), Some(Tool::Pickaxe));
+        assert_eq!(inv.slots[2], Some(Item::Tool(Tool::Axe)));
+        let (stone, sand) = (reg.id("stone").unwrap(), reg.id("sand").unwrap());
+        // 250 stone: three stacks (100, 100, 50) in the first empty slots.
+        assert_eq!(inv.add(stone, 250), 0);
+        assert_eq!(inv.slots[3], Some(Item::Material(stone, 100)));
+        assert_eq!(inv.slots[5], Some(Item::Material(stone, 50)));
+        // More stone tops up the partial stack first.
+        assert_eq!(inv.add(stone, 60), 0);
+        assert_eq!(inv.slots[5], Some(Item::Material(stone, 100)));
+        assert_eq!(inv.slots[6], Some(Item::Material(stone, 10)));
+        // Placing takes from the selected slot only, and empties it.
+        inv.select(6);
+        assert_eq!(inv.available(), 10);
+        assert_eq!(inv.take(25), 10);
+        assert_eq!(inv.slots[6], None);
+        assert_eq!(inv.take(5), 0, "nothing left to place");
+        // A full inventory returns what does not fit.
+        // 26 empty slots take 2 600; the other 600 do not fit.
+        assert_eq!(inv.add(sand, 100 * TOTAL as u32), 600);
+        let saved = inv.to_saved(&reg);
+        let mut other = Inventory::survival(&reg, 100);
+        other.load_saved(&saved, 0, &reg);
+        assert_eq!(other.slots, inv.slots);
     }
 
     #[test]

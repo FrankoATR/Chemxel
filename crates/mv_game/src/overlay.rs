@@ -344,32 +344,36 @@ fn brush(ui: &mut egui::Ui, registry: &MaterialRegistry, editor: &mut Editor) {
     ui.label("Brush");
     let max = editor.brush.max_radius;
     ui.add(egui::Slider::new(&mut editor.brush.radius, 1.0..=max).text("radius (voxels)"));
-    let current = editor.selected_material().map_or_else(
-        || egui::RichText::new("empty slot"),
-        |id| {
-            let m = registry.get(id);
-            let [r, g, b, _] = m.color;
-            egui::RichText::new(&m.name).color(egui::Color32::from_rgb(r, g, b))
-        },
-    );
+    let _ = registry;
     ui.horizontal(|ui| {
-        ui.label("Material:");
-        ui.label(current);
+        ui.label(format!(
+            "Shape: {} (V) · {}",
+            editor.shape.name(),
+            if editor.is_survival() {
+                "survival"
+            } else {
+                "creative"
+            }
+        ));
     });
+    if let Some(status) = editor.status() {
+        ui.label(status);
+    }
     ui.small("1–8 hotbar · hold Tab: wheel · Enter: inventory");
 }
 
 fn help(ui: &mut egui::Ui, grabbed: bool) {
     let text = if grabbed {
-        "LMB remove · RMB place · wheel radius · 1-8 slot · Tab wheel · Enter inventory · P pause sim\nWASD move · Space jump/up · Ctrl down · Shift fast · F walk/fly · Esc release mouse · F3 overlay · F5 heat view · F6 lighting"
+        "LMB remove · RMB place · wheel radius · V sphere/cube · 1-8 slot · Tab wheel · Enter inventory · P pause sim\nWASD move · Space jump/up · Ctrl down · Shift fast · F walk/fly · Esc release mouse · F3 overlay · F5 heat view · F6 lighting"
     } else {
         "Click the world to capture the mouse · Esc quits · F3 overlay"
     };
     ui.small(text);
 }
 
-/// Crosshair at the screen centre (drawn while the mouse is captured).
-pub fn crosshair(ctx: &egui::Context) {
+/// Crosshair at the screen centre (drawn while the mouse is captured), with what
+/// the survival brush is doing under it.
+pub fn crosshair(ctx: &egui::Context, status: Option<&str>) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("crosshair"),
@@ -380,5 +384,19 @@ pub fn crosshair(ctx: &egui::Context) {
     for s in [shadow, stroke] {
         painter.line_segment([c - egui::vec2(8.0, 0.0), c + egui::vec2(8.0, 0.0)], s);
         painter.line_segment([c - egui::vec2(0.0, 8.0), c + egui::vec2(0.0, 8.0)], s);
+    }
+    if let Some(status) = status {
+        for (offset, color) in [
+            (1.0, egui::Color32::from_black_alpha(180)),
+            (0.0, egui::Color32::WHITE),
+        ] {
+            painter.text(
+                c + egui::vec2(offset, 22.0 + offset),
+                egui::Align2::CENTER_TOP,
+                status,
+                egui::FontId::proportional(15.0),
+                color,
+            );
+        }
     }
 }
