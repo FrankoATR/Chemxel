@@ -32,6 +32,7 @@ cargo run --release -- --world=NOMBRE       # partida en saves/NOMBRE (--no-save
 cargo run --release -- --no-save --ui=inventory   # (o wheel) abre esa pantalla al arrancar
 cargo run --release -- --no-save --spawn=-260,-1800  # empezar sobre esa columna (microvóxeles)
 cargo run --release -- --creative           # sesión en creativo (los mundos nuevos son de supervivencia)
+cargo run --release -- --time=0.0           # empezar a esa hora (0 medianoche, 0.5 mediodía)
 ```
 
 Los benchmarks no guardan salvo con `--world=`; para pruebas, `CHEMXEL_SAVES_DIR` apunta a
@@ -58,7 +59,8 @@ crates/
   mv_game       binario: App (loop), GameWorld (streaming+subida+guardado), Editor,
                 Gui/overlay egui, Inventory (barra rápida, rueda Tab, mochila o
                 catálogo Enter), mining (romper/colocar por grupos), Drops (objetos
-                caídos), crafting (recetas), vitals (salud/hambre/aire), Player,
+                caídos), crafting (recetas), vitals (salud/hambre/aire), daynight
+                (hora y cielo), enemies (sombras nocturnas), Player,
                 FlyController, SaveSlot, InputState, BenchFly, Particles
 benches/        paquete mv_benches (Criterion)
 assets/         config.ron, recipes.ron, materials/*.ron, reactions/*.ron, shaders/*.wgsl
@@ -252,7 +254,7 @@ Toda regla nueva lleva un test.
 - **Tests:** `mv_physics/src/tests.rs`, de principio a fin (torre de aceptación, viga que
   vuelca, límite de cuerpos, caída en agua).
 
-### Supervivencia (`mv_game`, ADR 017 y 018)
+### Supervivencia (`mv_game`, ADR 017, 018 y 019)
 
 - **Modo:** `config.survival.enabled` en los mundos nuevos y `survival` en
   `world.ron`. Las partidas antiguas son creativas, y `--creative` y los benchmarks
@@ -279,6 +281,14 @@ Toda regla nueva lleva un test.
 - **`drops`:** objetos caídos con gravedad, rodar por pendientes, fusión, recogida
   por cercanía y guardado. `Renderer::set_drops` los dibuja con `drops.wgsl` en la
   pasada de partículas.
+- **`daynight`** (ADR 019): `DayCycle` (hora = fracción de `time`, guardada en
+  `day_time`) da el `Sky` de cada frame (`Renderer::set_sky`). `config.day`; los
+  benchmarks lo apagan y usan `render.sun_direction`.
+- **`enemies`** (ADR 019): sombras de noche, solo en supervivencia. Cajas con
+  `move_box`, persiguen, saltan, atacan (`Exposure::attacked`, `Player::knock`), se
+  queman al sol sin techo y sueltan `shadow_dust`. `App::try_attack` las golpea con
+  el clic izquierdo. Se dibujan como instancias de `drops.wgsl` con alfa ≥ 2. No se
+  guardan.
 
 ### Shaders
 
@@ -305,6 +315,10 @@ de shader rompe la CI, no el arranque del juego.
      10–11, ping-pong en `RaymarchPass`). Sustituye `ray_ambient`.
    - Parámetros en `FrameUniform.lighting`, desde `Renderer::set_lighting`
      (ADR 010).
+   - Sol o luna y colores del cielo en `FrameUniform.light_color` / `sky_zenith`
+     / `sky_horizon`, desde `Renderer::set_sky` (ADR 019); `Sky::default()` es la
+     luz fija. `particles.wgsl` y `drops.wgsl` declaran el `Frame` entero para
+     leerlos.
 3. `particles.wgsl` (ADR 015): billboards en un objetivo propio (alfa
    premultiplicado). Se descartan detrás de los vóxeles con la distancia que el
    raymarch guarda en el alfa de su salida. `Renderer::set_particles` cada frame.

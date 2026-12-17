@@ -116,6 +116,7 @@ Partidas: `saves/<mundo>/` en la carpeta del proyecto (o `CHEMXEL_SAVES_DIR`), t
 ```bash
 cargo run --release -- --world=isla      # otra partida (por defecto: default)
 cargo run --release -- --creative        # esta sesión en creativo (sin límites)
+cargo run --release -- --time=0.0        # empezar a esa hora: 0 medianoche, 0.25 amanecer, 0.5 mediodía
 cargo run --release -- --no-save         # no guardar nada esta vez
 cargo run --release -- --spawn=-260,-1800 # empezar sobre esa columna (en microvóxeles)
 ```
@@ -172,7 +173,18 @@ siguen en creativo. Empiezas con pico, pala y hacha de madera:
   - las hojas dan a veces manzanas: con una seleccionada, mantén el clic derecho para
     comer;
   - al morir reapareces en el inicio, y tus materiales quedan donde caíste.
-- **Ajustes:** en `assets/config.ron` (`survival`) y en cada material (`hardness`,
+- **Día y noche (ADR 019):** un día dura 20 minutos. De noche la luna ilumina poco,
+  y el cielo se llena de estrellas. En el overlay (`F3`) se ve la hora, y se puede
+  moverla o pararla.
+- **Sombras:** de noche aparecen criaturas oscuras con ojos brillantes que te
+  persiguen y golpean.
+  - Haz clic izquierdo sobre ellas para golpearlas; el hacha y las herramientas de
+    piedra pegan más fuerte.
+  - Al sol se queman si no tienen techo, y la lava, el fuego y el ácido también las
+    dañan.
+  - Al morir sueltan polvo de sombra. Con polvo y vidrio se fabrican lámparas, que
+    alumbran la noche.
+- **Ajustes:** en `assets/config.ron` (`survival`, `day`, `enemies`) y en cada material (`hardness`,
   `tool`, `needs_tool`, `drop_chance`, `food`, `contact_damage`, `bonus_drop`).
 
 ## Controles
@@ -185,6 +197,7 @@ siguen en creativo. Empiezas con pico, pala y hacha de madera:
 | `Ctrl izq.` | Bajar (volando) |
 | `Shift` | Correr / volar más rápido |
 | `F` | Caminar ↔ volar (volando no hay colisión) |
+| `Click izq.` sobre una sombra | Golpearla (supervivencia) |
 | `Click izq.` (mantener) | Romper (supervivencia: por grupos, del más cercano al fondo, según dureza y herramienta; creativo: todo el volumen de golpe) |
 | `Click der.` (mantener) | Colocar el material seleccionado (supervivencia: por grupos, del fondo hacia ti, descontando del inventario; no pisa sólidos ni polvos). Con comida seleccionada, comer |
 | `Rueda` | Radio del pincel |
