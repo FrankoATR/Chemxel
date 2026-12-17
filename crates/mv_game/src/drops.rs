@@ -1,7 +1,8 @@
 //! Dropped items (survival, ADR 017): what breaking keeps, lying in the world as
 //! small cubes of their material until the player walks up to them.
 //!
-//! They fall under gravity and rest on solids and powders, merge with dropped
+//! They fall under gravity, rest on solids and powders and roll down steps
+//! (slopes are voxel staircases), merge with dropped
 //! items of the same material nearby, fly to the player within `pickup_radius`
 //! and go into the inventory (what does not fit stays on the ground). They
 //! disappear after `drop_lifetime` seconds and are saved with the world.
@@ -26,6 +27,8 @@ const MAGNET_SPEED: f64 = 160.0;
 const TAKE: f64 = 10.0;
 /// Seconds before a new item can be picked up (it is seen falling first).
 const PICKUP_DELAY: f32 = 0.4;
+/// Speed (voxels per second) at which an item rolls off a step.
+const ROLL: f64 = 25.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drop {
@@ -174,6 +177,16 @@ impl Drops {
                     let floor = (next.y - half).floor() + 1.0;
                     if !self.solid_at(world, DVec3::new(next.x, floor + half, next.z)) {
                         d.pos = DVec3::new(next.x, floor + half, next.z);
+                        // Roll towards a lower step beside it, if there is one.
+                        for dir in [DVec3::X, DVec3::NEG_X, DVec3::Z, DVec3::NEG_Z] {
+                            let side =
+                                DVec3::new(d.pos.x, floor + 0.01, d.pos.z) + dir * (half + 0.6);
+                            if !self.solid_at(world, side) && !self.solid_at(world, side - DVec3::Y)
+                            {
+                                d.vel = dir * ROLL;
+                                break;
+                            }
+                        }
                     }
                 } else if self.solid_at(world, next) {
                     d.vel = DVec3::new(0.0, d.vel.y.min(0.0), 0.0);
@@ -270,7 +283,7 @@ mod tests {
     fn items_fall_rest_merge_and_are_picked_up() {
         let (reg, world, mut drops) = setup();
         let stone = reg.id("stone").unwrap();
-        let mut inv = Inventory::survival(&reg, 4096);
+        let mut inv = Inventory::survival(&reg, &SurvivalConfig::default());
         drops.spawn(stone, 10, DVec3::new(30.5, 30.5, 30.5));
         drops.spawn(stone, 5, DVec3::new(32.5, 30.5, 30.5));
         assert_eq!(drops.len(), 1, "nearby items of the same material merge");
@@ -308,6 +321,39 @@ mod tests {
     }
 
     #[test]
+    fn items_roll_down_steps() {
+        let (reg, mut world, mut drops) = setup();
+        let stone = reg.id("stone").unwrap();
+        // A slope going down towards +x: steps of one voxel every 2 voxels (a
+        // wide flat step holds the item, as it should).
+        for k in 0..8 {
+            mv_world::edit::fill_box(
+                &mut world,
+                WorldPos::new(10 + 2 * k, 10, 0),
+                WorldPos::new(11 + 2 * k, 18 - k, 63),
+                stone,
+                |_| true,
+            );
+        }
+        // A wall on the other side, so the only way down is +x.
+        mv_world::edit::fill_box(
+            &mut world,
+            WorldPos::new(0, 10, 0),
+            WorldPos::new(9, 40, 63),
+            stone,
+            |_| true,
+        );
+        let mut inv = Inventory::survival(&reg, &SurvivalConfig::default());
+        drops.spawn(stone, 3, DVec3::new(11.5, 25.0, 30.5));
+        for _ in 0..600 {
+            drops.update(1.0 / 60.0, &world, None, &mut inv);
+        }
+        let d = drops.list[0];
+        assert!(d.pos.x > 18.0, "it rolled down the steps: x = {}", d.pos.x);
+        assert!(d.pos.y < 16.0, "and is lower: y = {}", d.pos.y);
+    }
+
+    #[test]
     fn items_are_saved_and_expire() {
         let (reg, world, mut drops) = setup();
         let stone = reg.id("stone").unwrap();
@@ -316,7 +362,7 @@ mod tests {
         let (_, _, mut other) = setup();
         other.load_saved(&saved, &reg);
         assert_eq!(other.len(), 1);
-        let mut inv = Inventory::survival(&reg, 4096);
+        let mut inv = Inventory::survival(&reg, &SurvivalConfig::default());
         other.update(
             SurvivalConfig::default().drop_lifetime + 1.0,
             &world,

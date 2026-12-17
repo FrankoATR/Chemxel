@@ -3,6 +3,7 @@
 mod app;
 mod bench_drop;
 mod bench_fly;
+mod crafting;
 mod drop_test;
 mod drops;
 mod editor;
@@ -19,6 +20,7 @@ mod overlay;
 mod particles;
 mod player;
 mod save;
+mod vitals;
 
 use std::path::Path;
 

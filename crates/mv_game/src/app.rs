@@ -83,6 +83,15 @@ pub struct App {
     particles: crate::particles::Particles,
     /// Items dropped by breaking the world (survival, ADR 017).
     drops: crate::drops::Drops,
+    /// Survival: health, hunger and breath; recipes; per material contact damage
+    /// and food value; bite timer; a message shown under the crosshair (ADR 018).
+    vitals: Option<crate::vitals::Vitals>,
+    recipes: Vec<crate::crafting::Recipe>,
+    contact: Vec<f32>,
+    food: Vec<f32>,
+    eat_timer: f32,
+    eating: bool,
+    notice: Option<(String, f32)>,
     /// Since the start, for animations.
     clock: Instant,
     timestep: FixedTimestep,
@@ -145,7 +154,7 @@ impl App {
         let survival = config.survival.enabled.then_some(&config.survival);
         let editor = Editor::new(&config.editor, survival, &registry);
         let mut inventory = match survival {
-            Some(s) => Inventory::survival(&registry, s.stack_size),
+            Some(s) => Inventory::survival(&registry, s),
             None => Inventory::new(&registry),
         };
         let mut drops = crate::drops::Drops::new(
@@ -161,6 +170,17 @@ impl App {
             }
             drops.load_saved(&h.drops, &registry);
         }
+        let mut vitals = survival.map(crate::vitals::Vitals::new);
+        if let (Some(v), Some(h)) = (vitals.as_mut(), &header) {
+            v.health = h.player.health.unwrap_or(v.health);
+            v.hunger = h.player.hunger.unwrap_or(v.hunger);
+        }
+        let recipes = crate::crafting::load(&assets, &registry).unwrap_or_else(|e| {
+            tracing::error!("{e:#}");
+            Vec::new()
+        });
+        let contact = registry.iter().map(|(_, m)| m.contact_damage).collect();
+        let food = registry.iter().map(|(_, m)| m.food).collect();
         // Spawn: where the save left the player, or a few metres above the terrain.
         let mut player = Player::new(&config.controls, &registry, glam::DVec3::ZERO);
         match &header {
@@ -198,6 +218,13 @@ impl App {
             physics,
             particles,
             drops,
+            vitals,
+            recipes,
+            contact,
+            food,
+            eat_timer: 0.0,
+            eating: false,
+            notice: None,
             clock: Instant::now(),
             timestep,
             frame_timer: FrameTimer::new(),
@@ -301,6 +328,8 @@ impl App {
                     yaw: self.camera.yaw,
                     pitch: self.camera.pitch,
                     walking: self.player.walking,
+                    health: self.vitals.as_ref().map(|v| v.health),
+                    hunger: self.vitals.as_ref().map(|v| v.hunger),
                 },
                 hotbar: Vec::new(),
                 selected_slot: self.inventory.selected,
@@ -333,6 +362,75 @@ impl App {
     pub fn spawn_at(&mut self, x: i64, z: i64) {
         self.camera.position = self.world.spawn_point(x, z);
         self.player.set_eye_position(self.camera.position);
+    }
+
+    /// Survival upkeep for one frame (ADR 018): eating while the right button is
+    /// held with food selected, health, hunger and breath, and death.
+    fn survival_frame(&mut self, dt: f32) {
+        if let Some((_, left)) = self.notice.as_mut() {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.notice = None;
+            }
+        }
+        let Some(v) = self.vitals.as_mut() else {
+            return;
+        };
+        let landed = self.player.landed.take();
+        if !self.player.walking {
+            return;
+        }
+        // Eating: a bite every `eat_interval` while hungry.
+        let food = self
+            .inventory
+            .current_material()
+            .and_then(|m| self.food.get(m.index()).copied())
+            .unwrap_or(0.0);
+        if self.eating && food > 0.0 {
+            self.eat_timer += dt;
+            if self.eat_timer >= self.config.survival.eat_interval {
+                self.eat_timer = 0.0;
+                if v.eat(food) {
+                    self.inventory.take(1);
+                }
+            }
+        } else {
+            self.eat_timer = self.config.survival.eat_interval;
+        }
+        let contact = &self.contact;
+        let exposure = crate::vitals::Exposure {
+            contact: self.player.max_touching(&self.world.world, |m| {
+                contact.get(m.index()).copied().unwrap_or(0.0)
+            }),
+            submerged: self.player.head_in_liquid(&self.world.world),
+            landed,
+        };
+        if let Some(cause) = v.update(dt, exposure) {
+            self.die(cause);
+        }
+    }
+
+    /// The player died: what it carried (but its tools) falls where it was, and it
+    /// comes back at the world spawn with full health.
+    fn die(&mut self, cause: &str) {
+        let at = self.player.feet + glam::DVec3::Y * 8.0;
+        for slot in self.inventory.slots.iter_mut() {
+            if let Some(inventory::Item::Material(m, n)) = *slot {
+                self.drops.spawn(m, n, at);
+                *slot = None;
+            }
+        }
+        if let Some(v) = self.vitals.as_mut() {
+            v.restore();
+        }
+        self.camera.position = self.world.spawn_point(0, 0);
+        self.player.set_eye_position(self.camera.position);
+        self.editor.set_held(None);
+        self.notice = Some((
+            format!("you died ({cause}) — your things are where you fell"),
+            6.0,
+        ));
+        tracing::info!("player died: {cause}");
     }
 
     /// Opens a UI screen at start: `wheel` (pointing at slot 3) or `inventory`.
@@ -607,6 +705,7 @@ impl App {
             collector,
             &mut self.inventory,
         );
+        self.survival_frame(dt.as_secs_f32());
         self.stats
             .timings
             .editor
@@ -675,7 +774,13 @@ impl App {
                 registry: &self.registry,
                 cursor_grabbed: self.cursor_grabbed,
             };
-            let status = self.editor.status().map(str::to_owned);
+            let status = self
+                .notice
+                .as_ref()
+                .map(|n| n.0.clone())
+                .or_else(|| self.editor.status().map(str::to_owned));
+            let vitals = self.vitals.clone();
+            let recipes = &self.recipes;
             let editor = &mut self.editor;
             let (show_overlay, grabbed) = (self.show_overlay, self.cursor_grabbed);
             let inv = &mut self.inventory;
@@ -688,10 +793,13 @@ impl App {
                     actions = overlay::draw(ctx, &data, editor);
                 }
                 inventory::hud(ctx, inv, registry);
+                if let Some(v) = &vitals {
+                    inventory::vitals(ctx, v);
+                }
                 if wheel.open {
                     inventory::wheel(ctx, inv, wheel, registry);
                 } else if screen.open {
-                    screen_closed = !inventory::screen(ctx, inv, screen, registry);
+                    screen_closed = !inventory::screen(ctx, inv, screen, registry, recipes);
                 } else if grabbed {
                     overlay::crosshair(ctx, status.as_deref());
                 }
@@ -723,9 +831,18 @@ impl App {
             .collect();
         running.renderer.set_bodies(&bodies);
         running.renderer.set_particles(self.particles.instances());
+        // Dropped items, plus the cracks on the voxels being broken (an instance
+        // with a negative alpha, ADR 018).
+        let mut drawn = self.drops.instances().to_vec();
+        let (cracking, progress) = self.editor.cracks();
+        drawn.extend(cracking.iter().map(|p| mv_render::DropInstance {
+            position: p.as_dvec3() + glam::DVec3::splat(0.5),
+            half: 0.51,
+            color: [0.0, 0.0, 0.0, -progress.max(0.01)],
+        }));
         running
             .renderer
-            .set_drops(self.drops.instances(), self.clock.elapsed().as_secs_f32());
+            .set_drops(&drawn, self.clock.elapsed().as_secs_f32());
 
         if running.renderer.heat_view() {
             running
@@ -941,6 +1058,10 @@ impl App {
             MouseButton::Right => BrushAction::Place,
             _ => return,
         };
+        if action == BrushAction::Place {
+            // With food selected the right button eats (survival_frame).
+            self.eating = pressed;
+        }
         if pressed {
             self.editor.set_held(Some(action));
         } else {

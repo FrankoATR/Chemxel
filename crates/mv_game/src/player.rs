@@ -26,6 +26,8 @@ pub struct Player {
     velocity: DVec3,
     pub walking: bool,
     pub on_ground: bool,
+    /// Speed in m/s at which the player hit the ground this frame, if it landed.
+    pub landed: Option<f32>,
     size: DVec3,
     eye: f64,
     walk_speed: f64,
@@ -45,6 +47,7 @@ impl Player {
             velocity: DVec3::ZERO,
             walking: controls.start_walking,
             on_ground: false,
+            landed: None,
             size: DVec3::new(
                 f64::from(controls.player_width),
                 f64::from(controls.player_height),
@@ -159,12 +162,42 @@ impl Player {
         } else {
             0.0
         };
+        let falling = self.velocity.y;
         let moved = move_box(world, min, self.size, self.velocity * dt, step, &solid);
         self.feet += moved.min - min;
         if moved.blocked.y {
             self.velocity.y = 0.0;
         }
+        self.landed =
+            (moved.on_ground && !self.on_ground && falling < 0.0).then_some((-falling / M) as f32);
         self.on_ground = moved.on_ground;
+    }
+
+    /// The largest `f` over the materials the player's box overlaps (e.g. the
+    /// contact damage of lava it stands in).
+    pub fn max_touching(&self, world: &World, f: impl Fn(MaterialId) -> f32) -> f32 {
+        let lo = self.min_corner().floor().as_i64vec3();
+        let hi = (self.min_corner() + self.size).ceil().as_i64vec3() - 1;
+        let mut best = 0.0f32;
+        for z in lo.z..=hi.z {
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    if let Some(m) = world.voxel(mv_core::WorldPos::new(x, y, z))
+                        && !m.is_air()
+                    {
+                        best = best.max(f(m));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Whether the eyes are inside a liquid.
+    pub fn head_in_liquid(&self, world: &World) -> bool {
+        world
+            .voxel(mv_core::WorldPos(self.eye_position().floor().as_i64vec3()))
+            .is_some_and(|m| self.liquid.get(m.index()).copied().unwrap_or(false))
     }
 }
 

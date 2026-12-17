@@ -25,6 +25,11 @@ pub struct PlayerState {
     pub yaw: f32,
     pub pitch: f32,
     pub walking: bool,
+    /// Survival stats (absent in older saves: full).
+    #[serde(default)]
+    pub health: Option<f32>,
+    #[serde(default)]
+    pub hunger: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,6 +149,8 @@ mod tests {
                 yaw: 0.5,
                 pitch: -0.2,
                 walking: true,
+                health: Some(55.0),
+                hunger: Some(80.0),
             },
             hotbar: vec![Some("stone".to_owned()), None],
             selected_slot: 3,

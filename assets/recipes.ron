@@ -1,0 +1,17 @@
+// Crafting recipes (survival, ADR 018). Amounts are voxels (4096 = one block).
+// `output`: a tool id (`wood_pickaxe`, `stone_axe`, `bucket`...) or a material name
+// with `count` voxels.
+[
+    // Wooden tools: only wood, half as fast as stone ones, wear out sooner.
+    Recipe(output: "wood_pickaxe",  inputs: [("wood", 1536)]),
+    Recipe(output: "wood_shovel",   inputs: [("wood", 1024)]),
+    Recipe(output: "wood_axe",      inputs: [("wood", 1280)]),
+    // Stone tools: a wooden handle and a stone head.
+    Recipe(output: "stone_pickaxe", inputs: [("wood", 512), ("stone", 1536)]),
+    Recipe(output: "stone_shovel",  inputs: [("wood", 512), ("stone", 1024)]),
+    Recipe(output: "stone_axe",     inputs: [("wood", 512), ("stone", 1280)]),
+    // Takes liquids (water, lava, acid) and pours them back.
+    Recipe(output: "bucket",        inputs: [("stone", 2048)]),
+    // Materials.
+    Recipe(output: "glass", count: 1024, inputs: [("sand", 1024), ("wood", 256)]),
+]

@@ -5,7 +5,8 @@
 //! hardness, slower without the right tool) and goes from the eye towards the
 //! back; placing goes from the back towards the eye at a fixed rate and stops when
 //! the inventory runs out. Each broken voxel drops as an item with its material's
-//! `drop_chance`; the rest is lost.
+//! `drop_chance` (and maybe a `bonus_drop`, such as an apple from leaves); the rest
+//! is lost. A bucket takes liquids instead, straight into the inventory.
 
 use glam::{DVec3, I64Vec3};
 use mv_core::WorldPos;
@@ -70,12 +71,18 @@ impl Shape {
 struct Props {
     /// Solids and powders can be broken.
     breakable: bool,
+    /// Liquids are taken with a bucket.
+    liquid: bool,
     /// Seconds per voxel with the right tool.
     seconds: f32,
     tool: Option<Tool>,
     needs_tool: bool,
     drop_chance: f32,
+    bonus: Option<(MaterialId, f32)>,
 }
+
+/// The tool held while breaking: its kind and its speed (1 for stone tools).
+pub type Held = Option<(Tool, f32)>;
 
 /// Breaking rules for every material.
 #[derive(Debug, Clone)]
@@ -94,10 +101,12 @@ impl Rules {
                 .map(|(id, m)| Props {
                     breakable: !id.is_air()
                         && matches!(m.state, MatterState::Solid | MatterState::Powder),
+                    liquid: m.state == MatterState::Liquid,
                     seconds: m.hardness / BLOCK_VOXELS,
                     tool: m.tool,
                     needs_tool: m.needs_tool,
                     drop_chance: m.drop_chance,
+                    bonus: m.bonus_drop.map(|b| (b, m.bonus_chance)),
                 })
                 .collect(),
             hand_speed: config.hand_speed.max(1e-3),
@@ -106,19 +115,34 @@ impl Rules {
         }
     }
 
-    /// Seconds to break one voxel of `m` holding `tool`; `None` if it cannot be
-    /// broken (not a solid or powder, or it needs a tool the player does not hold).
-    pub fn seconds(&self, m: MaterialId, tool: Option<Tool>) -> Option<f32> {
+    /// Seconds to break (or, liquids, scoop) one voxel of `m` holding `held`;
+    /// `None` if it cannot: gases, liquids without a bucket, or a material that
+    /// needs a tool the player does not hold.
+    pub fn seconds(&self, m: MaterialId, held: Held) -> Option<f32> {
         let p = self.props.get(m.index())?;
+        let kind = held.map(|h| h.0);
+        if p.liquid {
+            return (kind == Some(Tool::Bucket)).then_some(p.seconds);
+        }
         if !p.breakable {
             return None;
         }
         match p.tool {
             None => Some(p.seconds),
-            Some(t) if tool == Some(t) => Some(p.seconds),
+            Some(t) if kind == Some(t) => Some(p.seconds / held.map_or(1.0, |h| h.1.max(1e-3))),
             Some(_) if p.needs_tool => None,
             Some(_) => Some(p.seconds / self.hand_speed),
         }
+    }
+
+    /// Whether breaking `m` with `held` wears the tool (its own tool kind).
+    fn wears(&self, m: MaterialId, held: Held) -> bool {
+        let p = self.props.get(m.index());
+        held.is_some_and(|h| h.0 != Tool::Bucket && p.is_some_and(|p| p.tool == Some(h.0)))
+    }
+
+    fn is_liquid(&self, m: MaterialId) -> bool {
+        self.props.get(m.index()).is_some_and(|p| p.liquid)
     }
 
     pub fn drop_chance(&self, m: MaterialId) -> f32 {
@@ -152,6 +176,11 @@ pub struct Job {
     budget: f32,
     /// Breaking: voxels skipped because the held tool cannot break them.
     pub blocked: Option<MaterialId>,
+    /// Breaking: the group being paid for, and its cost (for the cracks).
+    pending: Vec<I64Vec3>,
+    pending_cost: f32,
+    /// Liquid scooped but not yet a whole voxel (fill levels add up).
+    scooped: Vec<(MaterialId, u32)>,
 }
 
 impl Job {
@@ -180,7 +209,22 @@ impl Job {
             next: 0,
             budget: 0.0,
             blocked: None,
+            pending: Vec::new(),
+            pending_cost: 0.0,
+            scooped: Vec::new(),
         }
+    }
+
+    /// The voxels about to break and how far along they are (0..1), for drawing
+    /// cracks on them.
+    pub fn cracks(&self) -> (&[I64Vec3], f32) {
+        if self.kind != JobKind::Break || self.pending_cost <= 0.0 {
+            return (&[], 0.0);
+        }
+        (
+            &self.pending,
+            (self.budget / self.pending_cost).clamp(0.0, 1.0),
+        )
     }
 
     pub fn contains(&self, p: I64Vec3) -> bool {
@@ -205,6 +249,10 @@ pub struct Changed {
     pub count: u32,
     /// Broken voxels kept as items: (material, count, centre of where they were).
     pub drops: Vec<(MaterialId, u32, DVec3)>,
+    /// Liquid scooped with a bucket (whole voxels), for the inventory.
+    pub liquid: Vec<(MaterialId, u32)>,
+    /// Voxels broken with their own tool (they wear it).
+    pub tool_uses: u32,
 }
 
 impl Changed {
@@ -234,21 +282,32 @@ impl Dice {
     }
 }
 
-/// Advances a breaking job by `dt` seconds of work with `tool` held: removes whole
+/// Advances a breaking job by `dt` seconds of work with `held`: removes whole
 /// groups of up to `rules.group` voxels as the work paid covers them. Voxels the
 /// tool cannot break are skipped (and reported in `job.blocked`).
 pub fn step_break(
     job: &mut Job,
     rules: &Rules,
     world: &mut World,
-    tool: Option<Tool>,
+    held: Held,
     dt: f32,
     dice: &mut Dice,
 ) -> Changed {
+    let tool = held;
     let mut out = Changed::default();
     job.budget += dt;
     // Kept voxels per material: (count, sum of positions).
     let mut kept: Vec<(MaterialId, u32, DVec3)> = Vec::new();
+    let keep = |kept: &mut Vec<(MaterialId, u32, DVec3)>, m: MaterialId, at: DVec3| match kept
+        .iter_mut()
+        .find(|k| k.0 == m)
+    {
+        Some(k) => {
+            k.1 += 1;
+            k.2 += at;
+        }
+        None => kept.push((m, 1, at)),
+    };
     loop {
         let mut group: Vec<(I64Vec3, MaterialId)> = Vec::with_capacity(rules.group);
         let mut cost = 0.0;
@@ -277,26 +336,52 @@ pub fn step_break(
         if group.is_empty() {
             job.next = job.cells.len();
             job.budget = 0.0;
+            job.pending.clear();
+            job.pending_cost = 0.0;
             break;
         }
         if job.budget < cost {
+            job.pending = group.iter().map(|g| g.0).collect();
+            job.pending_cost = cost;
             break;
         }
         job.budget -= cost;
         job.next = i;
+        job.pending.clear();
+        job.pending_cost = 0.0;
         for (p, m) in group {
+            if rules.is_liquid(m) {
+                // Fill levels add up to whole voxels in the bucket.
+                let level = u32::from(world.level(WorldPos(p)).unwrap_or(mv_world::LEVELS));
+                world.set_voxel(WorldPos(p), MaterialId::AIR);
+                out.include(p);
+                match job.scooped.iter_mut().find(|s| s.0 == m) {
+                    Some(s) => s.1 += level,
+                    None => job.scooped.push((m, level)),
+                }
+                continue;
+            }
             world.set_voxel(WorldPos(p), MaterialId::AIR);
             out.include(p);
-            if dice.roll() < rules.drop_chance(m) {
-                let at = p.as_dvec3() + DVec3::splat(0.5);
-                match kept.iter_mut().find(|k| k.0 == m) {
-                    Some(k) => {
-                        k.1 += 1;
-                        k.2 += at;
-                    }
-                    None => kept.push((m, 1, at)),
-                }
+            if rules.wears(m, tool) {
+                out.tool_uses += 1;
             }
+            let at = p.as_dvec3() + DVec3::splat(0.5);
+            if dice.roll() < rules.drop_chance(m) {
+                keep(&mut kept, m, at);
+            }
+            if let Some((bonus, chance)) = rules.props.get(m.index()).and_then(|p| p.bonus)
+                && dice.roll() < chance
+            {
+                keep(&mut kept, bonus, at);
+            }
+        }
+    }
+    for s in &mut job.scooped {
+        let whole = s.1 / u32::from(mv_world::LEVELS);
+        if whole > 0 {
+            out.liquid.push((s.0, whole));
+            s.1 -= whole * u32::from(mv_world::LEVELS);
         }
     }
     out.drops = kept
@@ -385,14 +470,17 @@ mod tests {
             reg.id("water").unwrap(),
         );
         // 4.096 s per block = 1 ms per voxel with the pickaxe, impossible without.
-        assert_eq!(rules.seconds(stone, Some(Tool::Pickaxe)), Some(0.001));
+        assert_eq!(
+            rules.seconds(stone, Some((Tool::Pickaxe, 1.0))),
+            Some(0.001)
+        );
         assert_eq!(rules.seconds(stone, None), None);
-        assert_eq!(rules.seconds(stone, Some(Tool::Shovel)), None);
+        assert_eq!(rules.seconds(stone, Some((Tool::Shovel, 1.0))), None);
         // Dirt: 0.1 ms with a shovel, four times slower by hand.
-        assert_eq!(rules.seconds(dirt, Some(Tool::Shovel)), Some(0.0001));
+        assert_eq!(rules.seconds(dirt, Some((Tool::Shovel, 1.0))), Some(0.0001));
         assert!((rules.seconds(dirt, None).unwrap() - 0.0004).abs() < 1e-9);
         assert_eq!(
-            rules.seconds(water, Some(Tool::Shovel)),
+            rules.seconds(water, Some((Tool::Shovel, 1.0))),
             None,
             "liquids are not broken"
         );
@@ -416,7 +504,7 @@ mod tests {
             &mut job,
             &rules,
             &mut world,
-            Some(Tool::Pickaxe),
+            Some((Tool::Pickaxe, 1.0)),
             0.005,
             &mut dice,
         );
@@ -426,7 +514,7 @@ mod tests {
             &mut job,
             &rules,
             &mut world,
-            Some(Tool::Pickaxe),
+            Some((Tool::Pickaxe, 1.0)),
             0.030,
             &mut dice,
         );
@@ -448,7 +536,7 @@ mod tests {
             &mut job,
             &rules,
             &mut world,
-            Some(Tool::Pickaxe),
+            Some((Tool::Pickaxe, 1.0)),
             1.0,
             &mut dice,
         );
@@ -494,6 +582,104 @@ mod tests {
         let more = step_place(&mut job, &rules, &mut world, dirt, 0, |m| m.is_air(), 1.0);
         assert_eq!(more.count, 0);
         assert!(!job.finished(), "it stopped before filling the volume");
+    }
+
+    #[test]
+    fn wooden_tools_are_slower_buckets_scoop_liquids_and_leaves_drop_apples() {
+        let registry = MaterialRegistry::from_sources([(
+            "m.ron",
+            r#"[
+                Material(name: "air",    state: Gas,    density: 1.2,  color: (0, 0, 0, 0)),
+                Material(name: "stone",  state: Solid,  density: 2600, color: (1, 1, 1, 255),
+                         hardness: 4.096, tool: "pickaxe", needs_tool: true),
+                Material(name: "water",  state: Liquid, density: 1000, color: (3, 3, 3, 255), hardness: 0.4096),
+                Material(name: "apple",  state: Solid,  density: 800,  color: (4, 4, 4, 255)),
+                Material(name: "leaves", state: Solid,  density: 400,  color: (5, 5, 5, 255),
+                         hardness: 0.04096, drop_chance: 0.0, bonus_drop: "apple", bonus_chance: 1.0),
+            ]"#,
+        )])
+        .unwrap();
+        let rules = Rules::new(&registry, &SurvivalConfig::default());
+        let id = |n| registry.id(n).unwrap();
+        // Half speed: twice the time; the pickaxe wears on stone.
+        assert_eq!(
+            rules.seconds(id("stone"), Some((Tool::Pickaxe, 0.5))),
+            Some(0.002)
+        );
+        assert!(rules.wears(id("stone"), Some((Tool::Pickaxe, 0.5))));
+        // Liquids only with a bucket.
+        assert_eq!(rules.seconds(id("water"), None), None);
+        assert_eq!(
+            rules.seconds(id("water"), Some((Tool::Bucket, 1.0))),
+            Some(0.0001)
+        );
+
+        let mut world = World::new();
+        world.insert(ChunkPos::new(0, 0, 0), Chunk::uniform(MaterialId::AIR));
+        fill(
+            &mut world,
+            I64Vec3::new(10, 10, 10),
+            I64Vec3::new(12, 12, 12),
+            id("water"),
+        );
+        world.set_voxel_level(WorldPos::new(11, 12, 11), id("water"), 128);
+        let mut job = Job::breaking(I64Vec3::new(11, 11, 11), Shape::Cube, 1.0, DVec3::ZERO);
+        let out = step_break(
+            &mut job,
+            &rules,
+            &mut world,
+            Some((Tool::Bucket, 1.0)),
+            1.0,
+            &mut Dice::new(3),
+        );
+        // 26 full voxels and a half one: 26 whole voxels scooped, the half kept.
+        assert_eq!(out.count, 27);
+        assert_eq!(out.liquid, vec![(id("water"), 26)]);
+        assert!(out.drops.is_empty() && out.tool_uses == 0);
+
+        fill(
+            &mut world,
+            I64Vec3::new(20, 10, 10),
+            I64Vec3::new(20, 10, 12),
+            id("leaves"),
+        );
+        let mut job = Job::breaking(I64Vec3::new(20, 10, 11), Shape::Cube, 1.0, DVec3::ZERO);
+        let out = step_break(&mut job, &rules, &mut world, None, 1.0, &mut Dice::new(3));
+        assert_eq!(out.drops.len(), 1);
+        assert_eq!(
+            (out.drops[0].0, out.drops[0].1),
+            (id("apple"), 3),
+            "an apple per leaf"
+        );
+    }
+
+    #[test]
+    fn cracks_show_the_group_being_paid_for() {
+        let (reg, rules, mut world) = setup();
+        let stone = reg.id("stone").unwrap();
+        fill(
+            &mut world,
+            I64Vec3::new(10, 10, 10),
+            I64Vec3::new(20, 20, 20),
+            stone,
+        );
+        let mut job = Job::breaking(
+            I64Vec3::new(15, 15, 15),
+            Shape::Cube,
+            2.0,
+            DVec3::new(15.5, 15.5, 40.0),
+        );
+        step_break(
+            &mut job,
+            &rules,
+            &mut world,
+            Some((Tool::Pickaxe, 1.0)),
+            0.004,
+            &mut Dice::new(1),
+        );
+        let (cells, progress) = job.cracks();
+        assert_eq!(cells.len(), 10, "a group of 10 waits for its 10 ms");
+        assert!((progress - 0.4).abs() < 1e-3);
     }
 
     #[test]

@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use glam::Vec2;
+use mv_core::config::SurvivalConfig;
 use mv_materials::{MaterialId, MaterialRegistry, Tool};
 use serde::{Deserialize, Serialize};
 
@@ -34,12 +35,72 @@ const DEFAULT_HOTBAR: [&str; SLOTS] = [
     "stone", "dirt", "sand", "water", "lava", "wood", "fire", "acid",
 ];
 
+/// What a tool is made of: wooden tools are slower and wear out sooner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Wood,
+    Stone,
+}
+
+impl Tier {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Wood => "wood",
+            Self::Stone => "stone",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "wood" => Some(Self::Wood),
+            "stone" => Some(Self::Stone),
+            _ => None,
+        }
+    }
+}
+
+/// A tool in a slot: its kind, what it is made of and how many voxels it can
+/// still break (buckets never wear out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolItem {
+    pub kind: Tool,
+    pub tier: Tier,
+    pub left: u32,
+    /// `left` when new.
+    pub max: u32,
+}
+
+impl ToolItem {
+    /// Its id in recipes and saves: `stone_pickaxe`, `wood_axe`, `bucket`.
+    pub fn id(kind: Tool, tier: Tier) -> String {
+        match kind {
+            Tool::Bucket => "bucket".to_owned(),
+            _ => format!("{}_{}", tier.key(), kind.name()),
+        }
+    }
+
+    /// Parses an id from [`ToolItem::id`] (also the old bare names: stone).
+    pub fn parse(id: &str) -> Option<(Tool, Tier)> {
+        if let Some((tier, kind)) = id.split_once('_') {
+            return Some((Tool::from_name(kind)?, Tier::from_key(tier)?));
+        }
+        Some((Tool::from_name(id)?, Tier::Stone))
+    }
+
+    pub fn name(&self) -> String {
+        match self.kind {
+            Tool::Bucket => "bucket".to_owned(),
+            _ => format!("{} {}", self.tier.key(), self.kind.name()),
+        }
+    }
+}
+
 /// One inventory slot's content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     /// A material and how many voxels of it (ignored in creative: unlimited).
     Material(MaterialId, u32),
-    Tool(Tool),
+    Tool(ToolItem),
 }
 
 impl Item {
@@ -51,7 +112,8 @@ impl Item {
     }
 }
 
-/// An item as saved in `world.ron`: a material name, or `tool:<name>`.
+/// An item as saved in `world.ron`: a material name, or `tool:<id>` with the
+/// voxels it can still break as `count`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedItem {
     pub name: String,
@@ -69,6 +131,8 @@ pub struct Inventory {
     pub survival: bool,
     /// Voxels per stack (survival).
     pub stack: u32,
+    /// Voxels a new wooden / stone tool can break.
+    durability: [u32; 2],
     /// (name, items), "All" first, then categories in order of first appearance.
     categories: Vec<(String, Vec<MaterialId>)>,
 }
@@ -81,6 +145,7 @@ impl Inventory {
             selected: 0,
             survival: false,
             stack: 4096,
+            durability: [3000, 12000],
             categories: Vec::new(),
         };
         inv.set_materials(registry);
@@ -90,20 +155,105 @@ impl Inventory {
         inv
     }
 
-    /// A survival inventory: the three tools, nothing else.
-    pub fn survival(registry: &MaterialRegistry, stack: u32) -> Self {
+    /// A survival inventory: wooden pickaxe, shovel and axe, nothing else (better
+    /// tools and the bucket are crafted).
+    pub fn survival(registry: &MaterialRegistry, config: &SurvivalConfig) -> Self {
         let mut inv = Self::new(registry);
         inv.survival = true;
-        inv.stack = stack.max(1);
+        inv.stack = config.stack_size.max(1);
+        inv.durability = [config.wood_durability, config.stone_durability];
         inv.slots = [None; TOTAL];
-        for (slot, tool) in inv
-            .slots
-            .iter_mut()
-            .zip([Tool::Pickaxe, Tool::Shovel, Tool::Axe])
-        {
+        let kit =
+            [Tool::Pickaxe, Tool::Shovel, Tool::Axe].map(|k| inv.durability_tool(k, Tier::Wood));
+        for (slot, tool) in inv.slots.iter_mut().zip(kit) {
             *slot = Some(Item::Tool(tool));
         }
         inv
+    }
+
+    /// A new tool with full durability.
+    pub fn new_tool(&self, kind: Tool, tier: Tier) -> ToolItem {
+        self.durability_tool(kind, tier)
+    }
+
+    fn durability_tool(&self, kind: Tool, tier: Tier) -> ToolItem {
+        let left = match (kind, tier) {
+            (Tool::Bucket, _) => u32::MAX,
+            (_, Tier::Wood) => self.durability[0],
+            (_, Tier::Stone) => self.durability[1],
+        };
+        ToolItem {
+            kind,
+            tier,
+            left,
+            max: left,
+        }
+    }
+
+    /// Wears the selected tool by `voxels` broken. Returns the tool if it broke
+    /// (and left its slot).
+    pub fn wear(&mut self, voxels: u32) -> Option<ToolItem> {
+        let slot = &mut self.slots[self.selected];
+        let Some(Item::Tool(t)) = slot else {
+            return None;
+        };
+        if t.kind == Tool::Bucket {
+            return None;
+        }
+        t.left = t.left.saturating_sub(voxels);
+        if t.left == 0 {
+            let broken = *t;
+            *slot = None;
+            return Some(broken);
+        }
+        None
+    }
+
+    /// Voxels of `m` in all slots.
+    pub fn count(&self, m: MaterialId) -> u32 {
+        self.slots
+            .iter()
+            .map(|s| match s {
+                Some(Item::Material(sm, n)) if *sm == m => *n,
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Takes `n` voxels of `m` from anywhere (the backpack first), if there are
+    /// that many. Returns whether it did.
+    pub fn remove(&mut self, m: MaterialId, n: u32) -> bool {
+        if self.count(m) < n {
+            return false;
+        }
+        let mut left = n;
+        for slot in self.slots.iter_mut().rev() {
+            if let Some(Item::Material(sm, c)) = slot
+                && *sm == m
+            {
+                let take = left.min(*c);
+                *c -= take;
+                left -= take;
+                if *c == 0 {
+                    *slot = None;
+                }
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    /// Puts `item` in the first empty slot. Returns whether there was room.
+    pub fn add_item(&mut self, item: Item) -> bool {
+        match self.slots.iter_mut().find(|s| s.is_none()) {
+            Some(slot) => {
+                *slot = Some(item);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Rebuilds the catalogue (after a hot reload). Items that no longer exist are
@@ -146,7 +296,7 @@ impl Inventory {
     }
 
     /// The tool in the selected slot, if any.
-    pub fn current_tool(&self) -> Option<Tool> {
+    pub fn current_tool(&self) -> Option<ToolItem> {
         match self.current() {
             Some(Item::Tool(t)) => Some(t),
             _ => None,
@@ -248,8 +398,8 @@ impl Inventory {
                         count,
                     },
                     Item::Tool(t) => SavedItem {
-                        name: format!("tool:{}", t.name()),
-                        count: 1,
+                        name: format!("tool:{}", ToolItem::id(t.kind, t.tier)),
+                        count: t.left,
                     },
                 })
             })
@@ -264,13 +414,27 @@ impl Inventory {
         registry: &MaterialRegistry,
     ) {
         self.slots = [None; TOTAL];
-        for (slot, saved) in self.slots.iter_mut().zip(items) {
-            *slot = saved
-                .as_ref()
-                .and_then(|s| match s.name.strip_prefix("tool:") {
-                    Some(t) => Tool::from_name(t).map(Item::Tool),
-                    None => registry.id(&s.name).map(|m| Item::Material(m, s.count)),
-                });
+        let fresh = |kind, tier| self.durability_tool(kind, tier);
+        let loaded: Vec<Option<Item>> = items
+            .iter()
+            .map(|saved| {
+                saved
+                    .as_ref()
+                    .and_then(|s| match s.name.strip_prefix("tool:") {
+                        Some(id) => ToolItem::parse(id).map(|(kind, tier)| {
+                            let mut t = fresh(kind, tier);
+                            // Saves from before wear (count 1) get a fresh tool.
+                            if s.count > 1 {
+                                t.left = s.count;
+                            }
+                            Item::Tool(t)
+                        }),
+                        None => registry.id(&s.name).map(|m| Item::Material(m, s.count)),
+                    })
+            })
+            .collect();
+        for (slot, item) in self.slots.iter_mut().zip(loaded) {
+            *slot = item;
         }
         self.select(selected.min(SLOTS - 1));
     }
@@ -377,7 +541,7 @@ fn color(registry: &MaterialRegistry, m: MaterialId) -> egui::Color32 {
 fn item_name(registry: &MaterialRegistry, item: Item) -> String {
     match item {
         Item::Material(m, _) => registry.get(m).name.clone(),
-        Item::Tool(t) => t.name().to_owned(),
+        Item::Tool(t) => t.name(),
     }
 }
 
@@ -390,12 +554,18 @@ fn amount(n: u32) -> String {
     }
 }
 
-/// Draws a tool icon (a handle and a head) in `rect`.
-fn paint_tool(painter: &egui::Painter, rect: egui::Rect, tool: Tool) {
+/// Draws a tool icon (a handle and a head, the head coloured by its tier) in
+/// `rect`.
+fn paint_tool(painter: &egui::Painter, rect: egui::Rect, item: ToolItem) {
+    let tool = item.kind;
     let c = rect.center();
     let s = rect.width() * 0.32;
     let wood = egui::Stroke::new(rect.width() * 0.07, egui::Color32::from_rgb(150, 105, 60));
-    let metal = egui::Stroke::new(rect.width() * 0.09, egui::Color32::from_rgb(200, 205, 215));
+    let head = match item.tier {
+        Tier::Wood => egui::Color32::from_rgb(185, 135, 80),
+        Tier::Stone => egui::Color32::from_rgb(200, 205, 215),
+    };
+    let metal = egui::Stroke::new(rect.width() * 0.09, head);
     // Diagonal handle.
     painter.line_segment(
         [c + egui::vec2(-s, s), c + egui::vec2(s * 0.6, -s * 0.6)],
@@ -429,21 +599,17 @@ fn paint_tool(painter: &egui::Painter, rect: egui::Rect, tool: Tool) {
             );
         }
         Tool::Shovel => {
-            painter.circle_filled(
-                tip + egui::vec2(s * 0.15, -s * 0.15),
-                s * 0.38,
-                egui::Color32::from_rgb(200, 205, 215),
-            );
+            painter.circle_filled(tip + egui::vec2(s * 0.15, -s * 0.15), s * 0.38, head);
         }
         Tool::Axe => {
-            let head = [
+            let blade = [
                 tip + egui::vec2(-s * 0.2, -s * 0.4),
                 tip + egui::vec2(s * 0.5, -s * 0.2),
                 tip + egui::vec2(s * 0.2, s * 0.5),
             ];
             painter.add(egui::Shape::convex_polygon(
-                head.to_vec(),
-                egui::Color32::from_rgb(200, 205, 215),
+                blade.to_vec(),
+                head,
                 egui::Stroke::NONE,
             ));
         }
@@ -506,6 +672,17 @@ fn paint_slot(
                     .translate(egui::vec2(0.0, -rect.height() * 0.06)),
                 t,
             );
+            // Durability bar (not for buckets, which do not wear).
+            if t.kind != Tool::Bucket && t.left < t.max {
+                let f = t.left as f32 / t.max.max(1) as f32;
+                let bar = egui::Rect::from_min_size(
+                    rect.left_bottom() + egui::vec2(5.0, -15.0),
+                    egui::vec2((rect.width() - 10.0) * f, 3.0),
+                );
+                let color =
+                    egui::Color32::from_rgb((255.0 * (1.0 - f)) as u8, (220.0 * f) as u8, 60);
+                painter.rect_filled(bar, 1.0, color);
+            }
             painter.text(
                 rect.center_bottom() - egui::vec2(0.0, 2.0),
                 egui::Align2::CENTER_BOTTOM,
@@ -523,6 +700,107 @@ fn paint_slot(
             label,
             egui::FontId::monospace(11.0),
             egui::Color32::from_white_alpha(200),
+        );
+    }
+}
+
+/// Recipes with their inputs (green when there is enough) and a craft button.
+fn crafting_panel(
+    ui: &mut egui::Ui,
+    inv: &mut Inventory,
+    registry: &MaterialRegistry,
+    recipes: &[crate::crafting::Recipe],
+) {
+    ui.vertical(|ui| {
+        ui.set_width(250.0);
+        ui.label("Crafting");
+        if recipes.is_empty() {
+            ui.small("no recipes (assets/recipes.ron)");
+        }
+        egui::ScrollArea::vertical()
+            .max_height(320.0)
+            .show(ui, |ui| {
+                for recipe in recipes {
+                    let can = crate::crafting::can_craft(inv, recipe);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(can, egui::Button::new("Craft")).clicked() {
+                            crate::crafting::craft(inv, recipe);
+                        }
+                        ui.label(egui::RichText::new(&recipe.name).strong());
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for &(m, n) in &recipe.inputs {
+                            let have = inv.count(m);
+                            let color = if have >= n {
+                                egui::Color32::from_rgb(140, 220, 140)
+                            } else {
+                                egui::Color32::from_rgb(230, 140, 120)
+                            };
+                            ui.small(
+                                egui::RichText::new(format!(
+                                    "{} {}/{}",
+                                    registry.get(m).name,
+                                    amount(have),
+                                    amount(n)
+                                ))
+                                .color(color),
+                            );
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+            });
+    });
+}
+
+/// Health, hunger and (under a liquid) breath, above the hotbar.
+pub fn vitals(ctx: &egui::Context, v: &crate::vitals::Vitals) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("vitals"),
+    ));
+    let width = SLOTS as f32 * 50.0 - 4.0;
+    let screen = ctx.content_rect();
+    let left = screen.center().x - width * 0.5;
+    let y = screen.bottom() - 46.0 - 14.0 - 14.0;
+    let bar = |row: f32, x: f32, w: f32, f: f32, color: egui::Color32, label: &str| {
+        let r = egui::Rect::from_min_size(egui::pos2(x, y - row * 12.0), egui::vec2(w, 8.0));
+        painter.rect_filled(r, 3.0, egui::Color32::from_black_alpha(150));
+        let fill = egui::Rect::from_min_size(r.min, egui::vec2(w * f.clamp(0.0, 1.0), 8.0));
+        painter.rect_filled(fill, 3.0, color);
+        painter.text(
+            r.left_center() - egui::vec2(4.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            egui::FontId::proportional(11.0),
+            egui::Color32::WHITE,
+        );
+    };
+    let half = width * 0.5 - 4.0;
+    bar(
+        0.0,
+        left,
+        half,
+        v.health / v.max_health,
+        egui::Color32::from_rgb(220, 60, 60),
+        "♥",
+    );
+    bar(
+        0.0,
+        left + half + 8.0,
+        half,
+        v.hunger / crate::vitals::FULL,
+        egui::Color32::from_rgb(230, 160, 60),
+        "",
+    );
+    if v.breath < v.max_breath {
+        bar(
+            1.0,
+            left + half + 8.0,
+            half,
+            v.breath / v.max_breath,
+            egui::Color32::from_rgb(90, 160, 240),
+            "",
         );
     }
 }
@@ -716,6 +994,7 @@ pub fn screen(
     inv: &mut Inventory,
     state: &mut Screen,
     registry: &MaterialRegistry,
+    recipes: &[crate::crafting::Recipe],
 ) -> bool {
     let mut open = true;
     let size = 46.0;
@@ -726,12 +1005,18 @@ pub fn screen(
         .open(&mut open)
         .show(ctx, |ui| {
             if inv.survival {
-                ui.label("Backpack");
-                slot_rows(ui, inv, registry, size, SLOTS..TOTAL);
-                ui.add_space(6.0);
-                ui.separator();
-                ui.label("Hotbar (Tab wheel · 1–8)");
-                slot_rows(ui, inv, registry, size, 0..SLOTS);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label("Backpack");
+                        slot_rows(ui, inv, registry, size, SLOTS..TOTAL);
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.label("Hotbar (Tab wheel · 1–8)");
+                        slot_rows(ui, inv, registry, size, 0..SLOTS);
+                    });
+                    ui.separator();
+                    crafting_panel(ui, inv, registry, recipes);
+                });
                 ui.add_space(4.0);
                 ui.small("Drag between slots to move or swap items · click a hotbar slot to select it · Enter/Esc closes");
                 return;
@@ -930,12 +1215,24 @@ mod tests {
         assert_eq!(other.selected, 7);
     }
 
+    fn config(stack: u32) -> SurvivalConfig {
+        SurvivalConfig {
+            stack_size: stack,
+            wood_durability: 50,
+            ..SurvivalConfig::default()
+        }
+    }
+
     #[test]
     fn survival_stacks_fill_take_and_save_with_tools() {
         let reg = registry();
-        let mut inv = Inventory::survival(&reg, 100);
-        assert_eq!(inv.current_tool(), Some(Tool::Pickaxe));
-        assert_eq!(inv.slots[2], Some(Item::Tool(Tool::Axe)));
+        let mut inv = Inventory::survival(&reg, &config(100));
+        let pickaxe = inv.current_tool().unwrap();
+        assert_eq!(
+            (pickaxe.kind, pickaxe.tier, pickaxe.left),
+            (Tool::Pickaxe, Tier::Wood, 50)
+        );
+        assert!(matches!(inv.slots[2], Some(Item::Tool(t)) if t.kind == Tool::Axe));
         let (stone, sand) = (reg.id("stone").unwrap(), reg.id("sand").unwrap());
         // 250 stone: three stacks (100, 100, 50) in the first empty slots.
         assert_eq!(inv.add(stone, 250), 0);
@@ -945,19 +1242,52 @@ mod tests {
         assert_eq!(inv.add(stone, 60), 0);
         assert_eq!(inv.slots[5], Some(Item::Material(stone, 100)));
         assert_eq!(inv.slots[6], Some(Item::Material(stone, 10)));
+        assert_eq!(inv.count(stone), 310);
         // Placing takes from the selected slot only, and empties it.
         inv.select(6);
         assert_eq!(inv.available(), 10);
         assert_eq!(inv.take(25), 10);
         assert_eq!(inv.slots[6], None);
         assert_eq!(inv.take(5), 0, "nothing left to place");
+        // Taking from anywhere: the backpack first, then the hotbar.
+        assert!(inv.remove(stone, 150));
+        assert_eq!(inv.count(stone), 150);
+        assert!(!inv.remove(stone, 151), "not that many");
         // A full inventory returns what does not fit.
+        inv.add(stone, 150);
         // 26 empty slots take 2 600; the other 600 do not fit.
         assert_eq!(inv.add(sand, 100 * TOTAL as u32), 600);
         let saved = inv.to_saved(&reg);
-        let mut other = Inventory::survival(&reg, 100);
+        let mut other = Inventory::survival(&reg, &config(100));
         other.load_saved(&saved, 0, &reg);
         assert_eq!(other.slots, inv.slots);
+    }
+
+    #[test]
+    fn tools_wear_out_and_break() {
+        let reg = registry();
+        let mut inv = Inventory::survival(&reg, &config(100));
+        assert_eq!(inv.wear(30), None);
+        assert_eq!(inv.current_tool().unwrap().left, 20);
+        let broken = inv.wear(30).expect("it broke");
+        assert_eq!(broken.kind, Tool::Pickaxe);
+        assert_eq!(inv.current(), None, "the slot is empty");
+        // A bucket never wears out, and saves keep what is left of a tool.
+        let bucket = inv.new_tool(Tool::Bucket, Tier::Stone);
+        inv.slots[0] = Some(Item::Tool(bucket));
+        assert_eq!(inv.wear(1_000_000), None);
+        inv.select(1);
+        inv.wear(7);
+        let saved = inv.to_saved(&reg);
+        let mut other = Inventory::survival(&reg, &config(100));
+        other.load_saved(&saved, 1, &reg);
+        assert_eq!(other.current_tool().unwrap().left, 43);
+        assert_eq!(ToolItem::parse("stone_axe"), Some((Tool::Axe, Tier::Stone)));
+        assert_eq!(
+            ToolItem::parse("pickaxe"),
+            Some((Tool::Pickaxe, Tier::Stone)),
+            "old saves"
+        );
     }
 
     #[test]

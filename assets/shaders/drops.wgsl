@@ -1,7 +1,9 @@
 // Dropped items (ADR 017): small cubes of their material with a bright, blinking,
 // semi-transparent white outline about two pixels wide on screen. Drawn into the
 // particle target (premultiplied alpha) before the particles, hidden behind voxels
-// with the distance the raymarch keeps in its alpha channel.
+// with the distance the raymarch keeps in its alpha channel. An item with a
+// negative alpha is a crack overlay instead (ADR 018): dark jagged lines on a voxel
+// being broken, more of them as `-alpha` (the progress, 0..1) grows.
 
 struct Frame {
     camera_pos: vec4<f32>,
@@ -20,7 +22,7 @@ struct Frame {
 
 struct DropItem {
     pos_half: vec4<f32>,  // xyz: centre (volume-relative voxels), w: half edge
-    color: vec4<f32>,     // linear rgb
+    color: vec4<f32>,     // linear rgb; a < 0: crack overlay with progress -a
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -43,6 +45,7 @@ struct VsOut {
     @location(1) world: vec3<f32>,   // volume-relative position
     @location(2) color: vec3<f32>,
     @location(3) @interpolate(flat) face: u32,
+    @location(4) @interpolate(flat) crack: f32,
 };
 
 @vertex
@@ -58,6 +61,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.world = world;
     out.color = item.color.rgb;
     out.face = vi / 6u;
+    out.crack = max(-item.color.a, 0.0);
     if z < 0.05 {
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         return out;
@@ -86,6 +90,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         uv = in.local.xz;
     } else {
         uv = in.local.xy;
+    }
+    if in.crack > 0.0 {
+        // Jagged lines across the face, wider and more of them with progress.
+        let w = 0.04 + 0.08 * in.crack;
+        let a = abs(fract((uv.x * 1.7 + uv.y * 0.9 + 0.25 * sin(uv.y * 9.0)) * 1.5) - 0.5);
+        let b = abs(fract((uv.y * 1.3 - uv.x * 0.6 + 0.25 * sin(uv.x * 11.0)) * 1.2) - 0.5);
+        var line = step(a, w);
+        if in.crack > 0.5 {
+            line = max(line, step(b, w * 0.8));
+        }
+        if line <= 0.0 {
+            discard;
+        }
+        let dark = 0.35 + 0.45 * in.crack;
+        return vec4<f32>(vec3<f32>(0.0), dark);
     }
     // Distance to the nearest edge of the face, and its size in pixels.
     let edge = 1.0 - max(abs(uv.x), abs(uv.y));

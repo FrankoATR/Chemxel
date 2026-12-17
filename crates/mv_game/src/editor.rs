@@ -13,13 +13,13 @@ use std::time::Duration;
 use glam::DVec3;
 use mv_core::WorldPos;
 use mv_core::config::{EditorConfig, SurvivalConfig};
-use mv_materials::{MaterialId, MaterialRegistry, MatterState};
+use mv_materials::{MaterialId, MaterialRegistry, MatterState, Tool};
 use mv_render::{BrushPreview, Camera};
 use mv_world::World;
 use mv_world::edit::{fill_box, fill_sphere};
 use mv_world::raycast::{RayHit, raycast};
 
-use crate::inventory::Inventory;
+use crate::inventory::{Inventory, Tier};
 use crate::mining::{self, Dice, Job, JobKind, Rules, Shape};
 
 /// What a brush stroke does.
@@ -71,6 +71,13 @@ fn overwritable_list(registry: &MaterialRegistry) -> Vec<bool> {
         .collect()
 }
 
+fn liquid_list(registry: &MaterialRegistry) -> Vec<bool> {
+    registry
+        .iter()
+        .map(|(_, m)| m.state == MatterState::Liquid)
+        .collect()
+}
+
 #[derive(Debug)]
 pub struct Editor {
     pub brush: Brush,
@@ -82,6 +89,9 @@ pub struct Editor {
     /// Per material: may `Place` overwrite it? (air, liquids and gases).
     overwritable: Vec<bool>,
     rules: Rules,
+    /// Per material: liquids (for "needs a bucket") and food (eaten, not placed).
+    liquid: Vec<bool>,
+    food: Vec<f32>,
     job: Option<Job>,
     dice: Dice,
     /// What the survival job is doing, for the HUD.
@@ -109,6 +119,8 @@ impl Editor {
             reach: survival.map_or(config.reach, |s| s.reach),
             repeat: Duration::from_secs_f32(1.0 / config.repeat_hz),
             overwritable: overwritable_list(registry),
+            liquid: liquid_list(registry),
+            food: registry.iter().map(|(_, m)| m.food).collect(),
             rules: Rules::new(registry, survival.unwrap_or(&default)),
             job: None,
             dice: Dice::new(0x5eed_d1ce),
@@ -126,6 +138,8 @@ impl Editor {
     /// Updates the material table after a hot reload.
     pub fn set_materials(&mut self, registry: &MaterialRegistry) {
         self.overwritable = overwritable_list(registry);
+        self.liquid = liquid_list(registry);
+        self.food = registry.iter().map(|(_, m)| m.food).collect();
         let default = SurvivalConfig::default();
         self.rules = Rules::new(registry, self.survival.as_ref().unwrap_or(&default));
     }
@@ -289,21 +303,33 @@ impl Editor {
                 let Some(job) = self.job.as_mut() else {
                     return out;
                 };
-                let changed = mining::step_break(
-                    job,
-                    &self.rules,
-                    world,
-                    inv.current_tool(),
-                    dt,
-                    &mut self.dice,
-                );
+                // Wooden tools are slower than stone ones.
+                let wood_speed = self.survival.as_ref().map_or(0.5, |s| s.wood_speed);
+                let held = inv.current_tool().map(|t| {
+                    let speed = match t.tier {
+                        Tier::Wood if t.kind != Tool::Bucket => wood_speed,
+                        _ => 1.0,
+                    };
+                    (t.kind, speed)
+                });
+                let changed = mining::step_break(job, &self.rules, world, held, dt, &mut self.dice);
                 self.status = Some(match job.blocked {
                     Some(m) if changed.count == 0 && job.finished() => match self.rules.tool(m) {
                         Some(t) => format!("needs a {}", t.name()),
+                        None if self.liquid.get(m.index()).copied().unwrap_or(false) => {
+                            "needs a bucket".to_owned()
+                        }
                         None => "cannot break this".to_owned(),
                     },
                     _ => format!("breaking {:.0} %", job.progress() * 100.0),
                 });
+                if let Some(broken) = inv.wear(changed.tool_uses) {
+                    self.status = Some(format!("your {} broke", broken.name()));
+                }
+                // Scooped liquid goes straight into the inventory.
+                for &(m, n) in &changed.liquid {
+                    inv.add(m, n);
+                }
                 changed
             }
             BrushAction::Place => {
@@ -311,6 +337,11 @@ impl Editor {
                     self.status = Some("select a material to place".to_owned());
                     return out;
                 };
+                // Food is eaten (by the app), not placed.
+                if self.food.get(material.index()).copied().unwrap_or(0.0) > 0.0 {
+                    self.status = None;
+                    return out;
+                }
                 let available = inv.available();
                 if available == 0 {
                     self.status = Some("nothing left to place".to_owned());
@@ -359,6 +390,14 @@ impl Editor {
     /// The material just placed at `p` (when the slot emptied while placing).
     fn last_placed(&self, world: &World, p: glam::I64Vec3) -> Option<MaterialId> {
         world.voxel(WorldPos(p)).filter(|m| !m.is_air())
+    }
+
+    /// The voxels about to break and how far along they are (0..1), for cracks.
+    pub fn cracks(&self) -> (&[glam::I64Vec3], f32) {
+        match &self.job {
+            Some(job) if self.held == Some(BrushAction::Remove) => job.cracks(),
+            _ => (&[], 0.0),
+        }
     }
 
     /// The brush volume to highlight in the frame.
