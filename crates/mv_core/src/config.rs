@@ -66,6 +66,21 @@ pub struct SurvivalConfig {
     pub pickup_radius: f64,
     /// Seconds before a dropped item disappears.
     pub drop_lifetime: f32,
+    /// Voxels a wooden / stone tool breaks before it wears out.
+    pub wood_durability: u32,
+    pub stone_durability: u32,
+    /// Speed of wooden tools relative to stone ones.
+    pub wood_speed: f32,
+    /// Health of the player.
+    pub max_health: f32,
+    /// Seconds for a full stomach to empty (hunger 100 → 0).
+    pub hunger_time: f32,
+    /// Seconds the player can stay under a liquid before drowning.
+    pub breath: f32,
+    /// Landing faster than this (m/s) hurts: about a 6 m fall.
+    pub fall_safe_speed: f32,
+    /// Seconds between bites while eating.
+    pub eat_interval: f32,
 }
 
 impl Default for SurvivalConfig {
@@ -80,6 +95,14 @@ impl Default for SurvivalConfig {
             stack_size: 4096,
             pickup_radius: 28.0,
             drop_lifetime: 600.0,
+            wood_durability: 3000,
+            stone_durability: 12000,
+            wood_speed: 0.5,
+            max_health: 100.0,
+            hunger_time: 1200.0,
+            breath: 15.0,
+            fall_safe_speed: 11.0,
+            eat_interval: 0.4,
         }
     }
 }
@@ -538,7 +561,15 @@ impl Config {
             && sv.place_rate > 0.0
             && sv.stack_size > 0
             && sv.pickup_radius >= 0.0
-            && sv.drop_lifetime > 0.0)
+            && sv.drop_lifetime > 0.0
+            && sv.wood_durability > 0
+            && sv.stone_durability > 0
+            && sv.wood_speed > 0.0
+            && sv.max_health > 0.0
+            && sv.hunger_time > 0.0
+            && sv.breath > 0.0
+            && sv.fall_safe_speed > 0.0
+            && sv.eat_interval > 0.0)
         {
             return invalid(
                 "survival",

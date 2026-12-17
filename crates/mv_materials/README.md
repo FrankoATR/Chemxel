@@ -37,6 +37,9 @@ Registro de materiales y reacciones de Chemxel.
 | `tool` | `pickaxe` / `shovel` / `axe` | ninguna | Herramienta que lo rompe más rápido |
 | `needs_tool` | bool | `false` | Si no se puede romper sin `tool` (la piedra necesita pico) |
 | `drop_chance` | 0–1 | `1` | Probabilidad de que un vóxel roto caiga como objeto; el resto se pierde |
+| `bonus_drop` / `bonus_chance` | nombre / 0–1 | ninguno / `0` | Otro objeto que puede soltar cada vóxel roto (las hojas sueltan manzanas) |
+| `contact_damage` | salud/s | `0` | Daño al jugador mientras lo toca (lava, fuego, ácido) |
+| `food` | hambre/vóxel | `0` | Hambre que quita cada vóxel comido (0: no es comida) |
 | `density` | número | — (obligatorio) | kg/m³; decide quién se hunde y quién flota |
 | `color` | `(r, g, b, a)` 0–255 | — (obligatorio) | Color sRGB; `a` < 255 = translúcido |
 | `conductivity` | número | `0` | Conductividad térmica, W/(m·K) |

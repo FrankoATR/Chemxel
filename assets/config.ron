@@ -123,5 +123,13 @@
         stack_size: 4096,        // voxels per inventory stack (one block)
         pickup_radius: 28.0,     // dropped items fly to the player from here
         drop_lifetime: 600.0,    // seconds before a dropped item disappears
+        wood_durability: 3000,   // voxels a wooden tool breaks before wearing out
+        stone_durability: 12000, // ... a stone tool
+        wood_speed: 0.5,         // wooden tools break at half the speed of stone ones
+        max_health: 100.0,
+        hunger_time: 1200.0,     // seconds for a full stomach to empty (20 min)
+        breath: 15.0,            // seconds under water before drowning
+        fall_safe_speed: 11.0,   // landing faster (m/s, a ~6 m fall) hurts
+        eat_interval: 0.4,       // seconds between bites (hold right click with food)
     ),
 )

@@ -96,7 +96,11 @@ impl Inventory {
         inv.survival = true;
         inv.stack = stack.max(1);
         inv.slots = [None; TOTAL];
-        for (slot, tool) in inv.slots.iter_mut().zip(Tool::ALL) {
+        for (slot, tool) in inv
+            .slots
+            .iter_mut()
+            .zip([Tool::Pickaxe, Tool::Shovel, Tool::Axe])
+        {
             *slot = Some(Item::Tool(tool));
         }
         inv
@@ -398,6 +402,22 @@ fn paint_tool(painter: &egui::Painter, rect: egui::Rect, tool: Tool) {
         wood,
     );
     let tip = c + egui::vec2(s * 0.6, -s * 0.6);
+    if tool == Tool::Bucket {
+        // A pail: trapezoid body under a handle arc.
+        let body = vec![
+            c + egui::vec2(-s * 0.9, -s * 0.3),
+            c + egui::vec2(s * 0.9, -s * 0.3),
+            c + egui::vec2(s * 0.6, s),
+            c + egui::vec2(-s * 0.6, s),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            body,
+            egui::Color32::from_rgb(170, 175, 185),
+            egui::Stroke::NONE,
+        ));
+        painter.circle_stroke(c + egui::vec2(0.0, -s * 0.3), s * 0.8, metal);
+        return;
+    }
     match tool {
         Tool::Pickaxe => {
             painter.line_segment(
@@ -427,6 +447,7 @@ fn paint_tool(painter: &egui::Painter, rect: egui::Rect, tool: Tool) {
                 egui::Stroke::NONE,
             ));
         }
+        Tool::Bucket => {}
     }
 }
 

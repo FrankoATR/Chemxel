@@ -28,6 +28,18 @@ pub(crate) struct Material {
     /// Chance that a broken voxel drops as an item; the rest is lost.
     #[serde(default = "default_one")]
     pub drop_chance: f32,
+    /// Another item a broken voxel may also drop (leaves drop apples), and the
+    /// chance per voxel.
+    #[serde(default)]
+    pub bonus_drop: Option<String>,
+    #[serde(default)]
+    pub bonus_chance: f32,
+    /// Health per second the player loses while touching it (lava, fire, acid).
+    #[serde(default)]
+    pub contact_damage: f32,
+    /// Hunger restored per voxel eaten (0: not food).
+    #[serde(default)]
+    pub food: f32,
     /// kg/m³. Decides who sinks and who floats.
     pub density: f32,
     /// sRGB colour with alpha (0 = fully transparent).

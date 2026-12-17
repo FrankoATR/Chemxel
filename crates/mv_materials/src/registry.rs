@@ -55,16 +55,19 @@ pub enum Tool {
     Pickaxe,
     Shovel,
     Axe,
+    /// Picks up liquids (the only way to take them).
+    Bucket,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 3] = [Tool::Pickaxe, Tool::Shovel, Tool::Axe];
+    pub const ALL: [Tool; 4] = [Tool::Pickaxe, Tool::Shovel, Tool::Axe, Tool::Bucket];
 
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "pickaxe" => Some(Self::Pickaxe),
             "shovel" => Some(Self::Shovel),
             "axe" => Some(Self::Axe),
+            "bucket" => Some(Self::Bucket),
             _ => None,
         }
     }
@@ -74,6 +77,7 @@ impl Tool {
             Self::Pickaxe => "pickaxe",
             Self::Shovel => "shovel",
             Self::Axe => "axe",
+            Self::Bucket => "bucket",
         }
     }
 }
@@ -127,6 +131,12 @@ pub struct Material {
     pub tool: Option<Tool>,
     pub needs_tool: bool,
     pub drop_chance: f32,
+    /// Another item a broken voxel may drop, with its chance per voxel.
+    pub bonus_drop: Option<MaterialId>,
+    pub bonus_chance: f32,
+    /// Health per second lost while touching it; hunger restored per voxel eaten.
+    pub contact_damage: f32,
+    pub food: f32,
     /// Emitted into adjacent air while burning.
     pub flame: Option<MaterialId>,
     pub flame_rate: f32,
@@ -383,15 +393,23 @@ fn resolve(
     if !(0.0..=1.0).contains(&d.drop_chance) {
         return Err(invalid("drop_chance", "must be within 0..=1"));
     }
+    if !(0.0..=1.0).contains(&d.bonus_chance) {
+        return Err(invalid("bonus_chance", "must be within 0..=1"));
+    }
+    if d.contact_damage < 0.0 || d.food < 0.0 {
+        return Err(invalid("contact_damage/food", "must be >= 0"));
+    }
     if d.hardness.is_nan() || d.hardness < 0.0 {
         return Err(invalid("hardness", "must be >= 0"));
     }
     let tool = match d.tool.as_deref() {
         None => None,
-        Some(name) => Some(
-            Tool::from_name(name)
-                .ok_or_else(|| invalid("tool", "must be \"pickaxe\", \"shovel\" or \"axe\""))?,
-        ),
+        Some(name) => Some(Tool::from_name(name).ok_or_else(|| {
+            invalid(
+                "tool",
+                "must be \"pickaxe\", \"shovel\", \"axe\" or \"bucket\"",
+            )
+        })?),
     };
     if !(0.0..=1.0).contains(&d.heat_loss) {
         return Err(invalid("heat_loss", "must be within 0..=1"));
@@ -468,6 +486,10 @@ fn resolve(
         tool,
         needs_tool: d.needs_tool && tool.is_some(),
         drop_chance: d.drop_chance,
+        bonus_drop: reference(&d.bonus_drop, "bonus_drop")?,
+        bonus_chance: d.bonus_chance,
+        contact_damage: d.contact_damage,
+        food: d.food,
         flame: reference(&d.flame, "flame")?,
         flame_rate: d.flame_rate,
     })
