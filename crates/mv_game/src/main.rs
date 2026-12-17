@@ -4,9 +4,11 @@ mod app;
 mod bench_drop;
 mod bench_fly;
 mod crafting;
+mod daynight;
 mod drop_test;
 mod drops;
 mod editor;
+mod enemies;
 mod fly_camera;
 mod frame_timer;
 mod game_world;
@@ -138,6 +140,10 @@ fn run() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--creative") || benchmark {
         config.survival.enabled = false;
     }
+    // Benchmarks measure under the fixed sun of `render.sun_direction`.
+    if benchmark {
+        config.day.enabled = false;
+    }
     tracing::info!(
         "mode: {}",
         if config.survival.enabled {
@@ -174,6 +180,15 @@ fn run() -> anyhow::Result<()> {
         {
             Some((Ok(x), Ok(z))) => app.spawn_at(x, z),
             _ => tracing::warn!("--spawn={spawn}: expected X,Z in microvoxels"),
+        }
+    }
+    // `--time=T` sets the time of day (0 midnight, 0.25 sunrise, 0.5 noon, 0.75
+    // sunset).
+    if let Some(time) = std::env::args().find_map(|a| a.strip_prefix("--time=").map(str::to_owned))
+    {
+        match time.parse::<f32>() {
+            Ok(t) if (0.0..=1.0).contains(&t) => app.set_time_of_day(t),
+            _ => tracing::warn!("--time={time}: expected a number in 0..=1"),
         }
     }
     // `--ui=wheel|inventory` opens that screen at start (for screenshots and tests).

@@ -62,6 +62,11 @@ pub struct OverlayData<'a> {
     pub gpu: &'a VolumeStats,
     pub registry: &'a MaterialRegistry,
     pub cursor_grabbed: bool,
+    /// Day number, time of day (0..1) and whether time runs; `None` without the
+    /// day and night cycle (ADR 019).
+    pub day: Option<(u64, f32, bool)>,
+    /// Night creatures alive.
+    pub enemies: Option<usize>,
 }
 
 const MIB: f64 = 1024.0 * 1024.0;
@@ -77,6 +82,9 @@ pub struct OverlayActions {
     /// The inventory screen's close button was used.
     pub close_inventory: bool,
     pub toggle_pause: bool,
+    /// The time of day slider moved.
+    pub set_time_of_day: Option<f32>,
+    pub toggle_time: bool,
 }
 
 pub fn draw(ctx: &egui::Context, data: &OverlayData<'_>, editor: &mut Editor) -> OverlayActions {
@@ -90,6 +98,10 @@ pub fn draw(ctx: &egui::Context, data: &OverlayData<'_>, editor: &mut Editor) ->
             ui.separator();
             world(ui, data, editor.target());
             ui.separator();
+            if let Some(day) = data.day {
+                day_and_night(ui, day, data.enemies, &mut actions);
+                ui.separator();
+            }
             simulation(ui, data, &mut actions);
             ui.separator();
             brush(ui, data.registry, editor);
@@ -228,6 +240,42 @@ fn performance(ui: &mut egui::Ui, d: &OverlayData<'_>) {
         row(ui, "World+upload", format!("{:6.2} ms", t.world.get()));
         row(ui, "Render (CPU)", format!("{:6.2} ms", t.render.get()));
     });
+}
+
+fn day_and_night(
+    ui: &mut egui::Ui,
+    (day, time, running): (u64, f32, bool),
+    enemies: Option<usize>,
+    actions: &mut OverlayActions,
+) {
+    let minutes = (time * 24.0 * 60.0) as u32;
+    ui.horizontal(|ui| {
+        ui.label(format!(
+            "Day {day}, {:02}:{:02}",
+            minutes / 60 % 24,
+            minutes % 60
+        ));
+        if ui
+            .button(if running { "Stop time" } else { "Run time" })
+            .clicked()
+        {
+            actions.toggle_time = true;
+        }
+        if let Some(n) = enemies {
+            ui.label(format!("{n} shades"));
+        }
+    });
+    let mut t = time;
+    if ui
+        .add(
+            egui::Slider::new(&mut t, 0.0..=0.9999)
+                .text("time of day")
+                .show_value(false),
+        )
+        .changed()
+    {
+        actions.set_time_of_day = Some(t);
+    }
 }
 
 fn world(ui: &mut egui::Ui, d: &OverlayData<'_>, target: Option<&RayHit>) {

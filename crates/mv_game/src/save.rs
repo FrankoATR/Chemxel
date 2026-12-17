@@ -55,6 +55,9 @@ pub struct SaveHeader {
     /// Dropped items lying in the world.
     #[serde(default)]
     pub drops: Vec<crate::drops::SavedDrop>,
+    /// Days since the world began; the fraction is the time of day (ADR 019).
+    #[serde(default)]
+    pub day_time: Option<f64>,
 }
 
 /// An open save slot.
@@ -168,6 +171,7 @@ mod tests {
                 pos: [1.5, 2.5, 3.5],
                 age: 4.0,
             }],
+            day_time: Some(2.4),
         };
         slot.write_header(&header).unwrap();
         assert_eq!(slot.load_header().unwrap(), Some(header.clone()));

@@ -45,6 +45,8 @@ const LIGHTING_PRESETS: [&str; 4] = ["full", "full + global illumination", "shad
 
 /// How often the (whole-world) memory statistics are recomputed.
 const WORLD_STATS_PERIOD: Duration = Duration::from_millis(500);
+/// Seconds between two hits of the player on a creature.
+const ATTACK_COOLDOWN: f32 = 0.35;
 
 /// Everything that only exists while a window is open.
 struct Running {
@@ -92,6 +94,16 @@ pub struct App {
     eat_timer: f32,
     eating: bool,
     notice: Option<(String, f32)>,
+    /// Day and night, and the night creatures (ADR 019). `None`: fixed sun / no
+    /// creatures (creative, benchmarks).
+    day: Option<crate::daynight::DayCycle>,
+    enemies: Option<crate::enemies::Enemies>,
+    /// What the creatures drop when they die.
+    dust: Option<mv_materials::MaterialId>,
+    /// Health the creatures took from the player this frame.
+    attacked: f32,
+    attack_timer: f32,
+    was_night: bool,
     /// Since the start, for animations.
     clock: Instant,
     timestep: FixedTimestep,
@@ -180,6 +192,15 @@ impl App {
             Vec::new()
         });
         let contact = registry.iter().map(|(_, m)| m.contact_damage).collect();
+        let day = config.day.enabled.then(|| {
+            crate::daynight::DayCycle::new(&config.day, header.as_ref().and_then(|h| h.day_time))
+        });
+        let enemies = (survival.is_some() && config.enemies.enabled)
+            .then(|| crate::enemies::Enemies::new(&config.enemies, &config.controls, &registry));
+        let dust = registry.id("shadow_dust");
+        let was_night = day
+            .as_ref()
+            .is_some_and(crate::daynight::DayCycle::is_night);
         let food = registry.iter().map(|(_, m)| m.food).collect();
         // Spawn: where the save left the player, or a few metres above the terrain.
         let mut player = Player::new(&config.controls, &registry, glam::DVec3::ZERO);
@@ -225,6 +246,12 @@ impl App {
             eat_timer: 0.0,
             eating: false,
             notice: None,
+            day,
+            enemies,
+            dust,
+            attacked: 0.0,
+            attack_timer: 0.0,
+            was_night,
             clock: Instant::now(),
             timestep,
             frame_timer: FrameTimer::new(),
@@ -336,6 +363,7 @@ impl App {
                 survival: Some(self.inventory.survival),
                 items: self.inventory.to_saved(&self.registry),
                 drops: self.drops.to_saved(&self.registry),
+                day_time: self.day.as_ref().map(|d| d.time),
             };
             let slot = self
                 .save
@@ -362,6 +390,85 @@ impl App {
     pub fn spawn_at(&mut self, x: i64, z: i64) {
         self.camera.position = self.world.spawn_point(x, z);
         self.player.set_eye_position(self.camera.position);
+    }
+
+    /// Day and night for one frame (ADR 019): time passes, and the night creatures
+    /// appear, move, attack and die (dropping their dust).
+    fn night_frame(&mut self, dt: f32) {
+        self.attack_timer -= dt;
+        let Some(day) = self.day.as_mut() else {
+            return;
+        };
+        day.advance(dt);
+        let (night, daylight) = (day.is_night(), day.daylight());
+        if night != self.was_night {
+            self.was_night = night;
+            if night && self.enemies.is_some() {
+                self.notice = Some(("night falls: shades come out in the dark".to_owned(), 5.0));
+            }
+        }
+        let Some(enemies) = self.enemies.as_mut() else {
+            return;
+        };
+        let out = enemies.update(dt, &self.world.world, self.player.bounds(), night, daylight);
+        for at in out.deaths {
+            if let Some(dust) = self.dust {
+                self.drops.spawn(dust, self.config.enemies.dust, at);
+            }
+            self.particles.puff(at, [0.12, 0.05, 0.2, 0.9], 14, 60.0);
+            self.particles.puff(at, [1.3, 1.7, 2.0, 0.9], 6, 80.0);
+        }
+        for at in out.smoke {
+            self.particles.puff(at, [0.35, 0.33, 0.32, 0.6], 3, 20.0);
+        }
+        if out.damage > 0.0 && self.player.walking {
+            self.attacked += out.damage;
+            self.player.knock(out.knock);
+        }
+    }
+
+    /// Left click on a night creature within reach (and before any wall): hits it
+    /// with the selected tool, which wears a little. Returns whether the click was
+    /// an attack (then it does not break anything).
+    fn try_attack(&mut self) -> bool {
+        if !self.player.walking {
+            return false;
+        }
+        let Some(enemies) = self.enemies.as_mut() else {
+            return false;
+        };
+        let dir = self.camera.forward().as_dvec3();
+        let Some((i, t)) = enemies.hit_ray(self.camera.position, dir, self.config.survival.reach)
+        else {
+            return false;
+        };
+        if self.editor.target().is_some_and(|h| h.distance < t) {
+            return false;
+        }
+        if self.attack_timer > 0.0 {
+            return true;
+        }
+        self.attack_timer = ATTACK_COOLDOWN;
+        let ec = &self.config.enemies;
+        let damage = match self.inventory.current_tool() {
+            Some(t) if t.kind != mv_materials::Tool::Bucket => {
+                let base = match t.tier {
+                    inventory::Tier::Wood => ec.wood_damage,
+                    inventory::Tier::Stone => ec.stone_damage,
+                };
+                if t.kind == mv_materials::Tool::Axe {
+                    base * ec.axe_bonus
+                } else {
+                    base
+                }
+            }
+            _ => ec.hand_damage,
+        };
+        enemies.strike(i, damage, dir);
+        if let Some(broken) = self.inventory.wear(ec.hit_wear) {
+            self.notice = Some((format!("your {} broke", broken.name()), 3.0));
+        }
+        true
     }
 
     /// Survival upkeep for one frame (ADR 018): eating while the right button is
@@ -404,6 +511,7 @@ impl App {
             }),
             submerged: self.player.head_in_liquid(&self.world.world),
             landed,
+            attacked: std::mem::take(&mut self.attacked),
         };
         if let Some(cause) = v.update(dt, exposure) {
             self.die(cause);
@@ -431,6 +539,17 @@ impl App {
             6.0,
         ));
         tracing::info!("player died: {cause}");
+    }
+
+    /// Sets the time of day (0..1), if time passes in this session.
+    pub fn set_time_of_day(&mut self, t: f32) {
+        match self.day.as_mut() {
+            Some(day) => {
+                day.set_time_of_day(t);
+                self.was_night = day.is_night();
+            }
+            None => tracing::warn!("--time: the day and night cycle is off in this session"),
+        }
     }
 
     /// Opens a UI screen at start: `wheel` (pointing at slot 3) or `inventory`.
@@ -544,6 +663,10 @@ impl App {
         self.editor.set_materials(&registry);
         self.inventory.set_materials(&registry);
         self.player.set_materials(&registry);
+        if let Some(e) = self.enemies.as_mut() {
+            e.set_materials(&registry);
+        }
+        self.dust = registry.id("shadow_dust");
         if let Some(r) = self.running.as_mut() {
             r.renderer
                 .set_materials(&game_world::gpu_materials(&registry));
@@ -705,6 +828,7 @@ impl App {
             collector,
             &mut self.inventory,
         );
+        self.night_frame(dt.as_secs_f32());
         self.survival_frame(dt.as_secs_f32());
         self.stats
             .timings
@@ -773,6 +897,11 @@ impl App {
                 gpu: &self.stats.gpu,
                 registry: &self.registry,
                 cursor_grabbed: self.cursor_grabbed,
+                day: self
+                    .day
+                    .as_ref()
+                    .map(|d| (d.day(), d.time_of_day(), d.running)),
+                enemies: self.enemies.as_ref().map(crate::enemies::Enemies::len),
             };
             let status = self
                 .notice
@@ -840,9 +969,16 @@ impl App {
             half: 0.51,
             color: [0.0, 0.0, 0.0, -progress.max(0.01)],
         }));
+        // The night creatures are cubes of the same pass (ADR 019).
+        if let Some(enemies) = self.enemies.as_mut() {
+            drawn.extend_from_slice(enemies.instances());
+        }
         running
             .renderer
             .set_drops(&drawn, self.clock.elapsed().as_secs_f32());
+        if let Some(day) = &self.day {
+            running.renderer.set_sky(day.sky());
+        }
 
         if running.renderer.heat_view() {
             running
@@ -895,6 +1031,14 @@ impl App {
         }
         if actions.toggle_pause {
             self.sim.set_paused(!self.sim.is_paused());
+        }
+        if let Some(day) = self.day.as_mut() {
+            if let Some(t) = actions.set_time_of_day {
+                day.set_time_of_day(t);
+            }
+            if actions.toggle_time {
+                day.running = !day.running;
+            }
         }
         let scenario = if actions.drop_test {
             Some(drop_test::Scenario::SandAndWater)
@@ -1061,6 +1205,9 @@ impl App {
         if action == BrushAction::Place {
             // With food selected the right button eats (survival_frame).
             self.eating = pressed;
+        }
+        if pressed && action == BrushAction::Remove && self.try_attack() {
+            return;
         }
         if pressed {
             self.editor.set_held(Some(action));

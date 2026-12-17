@@ -24,6 +24,8 @@ pub struct Player {
     /// Bottom centre of the box, in microvoxels.
     pub feet: DVec3,
     velocity: DVec3,
+    /// Knock-back from a hit, fading (voxels per second).
+    push: DVec3,
     pub walking: bool,
     pub on_ground: bool,
     /// Speed in m/s at which the player hit the ground this frame, if it landed.
@@ -45,6 +47,7 @@ impl Player {
         Self {
             feet,
             velocity: DVec3::ZERO,
+            push: DVec3::ZERO,
             walking: controls.start_walking,
             on_ground: false,
             landed: None,
@@ -94,6 +97,18 @@ impl Player {
         self.feet - DVec3::new(self.size.x * 0.5, 0.0, self.size.z * 0.5)
     }
 
+    /// The player's box: minimum and maximum corners.
+    pub fn bounds(&self) -> (DVec3, DVec3) {
+        let min = self.min_corner();
+        (min, min + self.size)
+    }
+
+    /// Pushes the player (a hit): `v` in voxels per second, fading horizontally.
+    pub fn knock(&mut self, v: DVec3) {
+        self.push = DVec3::new(v.x, 0.0, v.z);
+        self.velocity.y = self.velocity.y.max(v.y);
+    }
+
     /// Switches between walking and flying; when landing inside something, steps
     /// out of it upwards.
     pub fn toggle_walking(&mut self, world: &World) {
@@ -140,8 +155,9 @@ impl Player {
         } else {
             wish.normalize().as_dvec3() * speed
         };
-        self.velocity.x = horizontal.x;
-        self.velocity.z = horizontal.z;
+        self.push *= (-5.0 * dt).exp();
+        self.velocity.x = horizontal.x + self.push.x;
+        self.velocity.z = horizontal.z + self.push.z;
 
         let jump = input.is_held(KeyCode::Space);
         if swimming {

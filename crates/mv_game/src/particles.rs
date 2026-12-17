@@ -117,6 +117,28 @@ impl Particles {
         }
     }
 
+    /// A puff of `count` particles of `color` around `at` flying out at about
+    /// `speed` voxels per second (smoke, a creature dying).
+    pub fn puff(&mut self, at: DVec3, color: [f32; 4], count: u32, speed: f32) {
+        for _ in 0..count {
+            if self.list.len() >= self.capacity {
+                return;
+            }
+            let dir = Vec3::new(self.signed(), self.signed(), self.signed()).normalize_or_zero();
+            let vel = dir * speed * (0.3 + self.random()) + Vec3::Y * speed * 0.6;
+            let life = 0.6 + 0.6 * self.random();
+            let radius = 0.8 + 0.6 * self.random();
+            self.list.push(Particle {
+                pos: at,
+                vel,
+                age: 0.0,
+                life,
+                radius,
+                color,
+            });
+        }
+    }
+
     /// Moves the particles `dt` seconds; those that age out or fly into anything
     /// but air die.
     pub fn update(&mut self, dt: f32, world: &World) {

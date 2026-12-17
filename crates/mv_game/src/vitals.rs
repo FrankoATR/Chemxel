@@ -33,6 +33,8 @@ pub struct Exposure {
     pub submerged: bool,
     /// Landing speed (m/s) if the player just landed.
     pub landed: Option<f32>,
+    /// Health taken by the night creatures this frame (ADR 019).
+    pub attacked: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +86,7 @@ impl Vitals {
             self.hunger = (self.hunger - gained * REGEN_COST).max(0.0);
         }
         hurt(exposure.contact * dt, "burned", &mut self.health);
+        hurt(exposure.attacked, "killed by a shade", &mut self.health);
         if exposure.submerged {
             // Only the time past the last breath hurts.
             let drowning = (dt - self.breath).max(0.0);
