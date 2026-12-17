@@ -132,4 +132,30 @@
         fall_safe_speed: 11.0,   // landing faster (m/s, a ~6 m fall) hurts
         eat_interval: 0.4,       // seconds between bites (hold right click with food)
     ),
+    // Day and night (ADR 019). Benchmarks keep the fixed render.sun_direction.
+    day: (
+        enabled: true,
+        length: 1200.0,          // seconds of a whole day (20 min)
+        start: 0.3,              // new worlds: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset
+    ),
+    // Shades: night creatures of survival worlds (ADR 019). Distances in metres.
+    enemies: (
+        enabled: true,
+        max: 6,
+        spawn_interval: 4.0,     // seconds between spawn attempts at night
+        spawn_distance: (18.0, 32.0),
+        despawn_distance: 64.0,
+        sight: 20.0,             // they chase the player closer than this
+        speed: 2.8,              // m/s (the player walks at 4.3)
+        health: 20.0,
+        damage: 12.0,            // per hit, one hit per attack_interval
+        attack_interval: 1.0,
+        sun_damage: 5.0,         // per second under the open sky by day
+        hand_damage: 2.0,        // the player's hits: hands, wooden tool, stone tool
+        wood_damage: 4.0,
+        stone_damage: 7.0,
+        axe_bonus: 1.5,          // axes hit harder
+        hit_wear: 24,            // tool durability (voxels) used per hit
+        dust: 192,               // shadow_dust voxels dropped on death
+    ),
 )

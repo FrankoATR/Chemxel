@@ -41,6 +41,91 @@ pub struct Config {
     pub editor: EditorConfig,
     pub physics: PhysicsConfig,
     pub survival: SurvivalConfig,
+    pub day: DayConfig,
+    pub enemies: EnemyConfig,
+}
+
+/// Day and night (ADR 019).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DayConfig {
+    /// Whether time passes. Otherwise the sun stays at `render.sun_direction`
+    /// (benchmarks always do this).
+    pub enabled: bool,
+    /// Seconds of a whole day, night included.
+    pub length: f32,
+    /// Time of day of a new world, 0..1: 0 midnight, 0.25 sunrise, 0.5 noon,
+    /// 0.75 sunset.
+    pub start: f32,
+}
+
+impl Default for DayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            length: 1200.0,
+            start: 0.3,
+        }
+    }
+}
+
+/// Night creatures of survival worlds (ADR 019). Distances in metres.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnemyConfig {
+    pub enabled: bool,
+    /// Most creatures alive at once.
+    pub max: u32,
+    /// Seconds between spawn attempts at night.
+    pub spawn_interval: f32,
+    /// Spawn between these distances from the player.
+    pub spawn_distance: [f32; 2],
+    /// Farther than this they vanish.
+    pub despawn_distance: f32,
+    /// They chase the player closer than this.
+    pub sight: f32,
+    /// Walking speed (m/s).
+    pub speed: f32,
+    pub health: f32,
+    /// Health taken from the player per hit, one hit every `attack_interval` s.
+    pub damage: f32,
+    pub attack_interval: f32,
+    /// Health lost per second under the open sky by day.
+    pub sun_damage: f32,
+    /// Damage of the player's hits: bare hands, wooden tool, stone tool, and the
+    /// factor of an axe.
+    pub hand_damage: f32,
+    pub wood_damage: f32,
+    pub stone_damage: f32,
+    pub axe_bonus: f32,
+    /// Durability (voxels) a hit takes from the tool.
+    pub hit_wear: u32,
+    /// Voxels of `shadow_dust` a creature drops when it dies.
+    pub dust: u32,
+}
+
+impl Default for EnemyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max: 6,
+            spawn_interval: 4.0,
+            spawn_distance: [18.0, 32.0],
+            despawn_distance: 64.0,
+            sight: 20.0,
+            speed: 2.8,
+            health: 20.0,
+            damage: 12.0,
+            attack_interval: 1.0,
+            sun_damage: 5.0,
+            hand_damage: 2.0,
+            wood_damage: 4.0,
+            stone_damage: 7.0,
+            axe_bonus: 1.5,
+            hit_wear: 24,
+            dust: 192,
+        }
+    }
 }
 
 /// Survival mode (ADR 017). Distances in microvoxels.
@@ -574,6 +659,31 @@ impl Config {
             return invalid(
                 "survival",
                 "reach, group, place_rate, stack_size and drop_lifetime > 0; hand_speed in 0..=1",
+            );
+        }
+        let d = &self.day;
+        if !(d.length > 0.0 && (0.0..=1.0).contains(&d.start)) {
+            return invalid("day", "length > 0 and start in 0..=1");
+        }
+        let en = &self.enemies;
+        if !(en.spawn_interval > 0.0
+            && en.spawn_distance[0] > 0.0
+            && en.spawn_distance[0] <= en.spawn_distance[1]
+            && en.despawn_distance > en.spawn_distance[1]
+            && en.sight >= 0.0
+            && en.speed > 0.0
+            && en.health > 0.0
+            && en.damage >= 0.0
+            && en.attack_interval > 0.0
+            && en.sun_damage >= 0.0
+            && en.hand_damage > 0.0
+            && en.wood_damage > 0.0
+            && en.stone_damage > 0.0
+            && en.axe_bonus > 0.0)
+        {
+            return invalid(
+                "enemies",
+                "positive values, spawn_distance min <= max < despawn_distance",
             );
         }
         if self.render.chunk_slot_capacity == 0 {

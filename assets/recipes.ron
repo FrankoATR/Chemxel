@@ -14,4 +14,6 @@
     Recipe(output: "bucket",        inputs: [("stone", 2048)]),
     // Materials.
     Recipe(output: "glass", count: 1024, inputs: [("sand", 1024), ("wood", 256)]),
+    // Light for the night, from what the shades drop (ADR 019).
+    Recipe(output: "lamp",  count: 512,  inputs: [("shadow_dust", 256), ("glass", 256)]),
 ]

@@ -135,4 +135,10 @@
     Material(name: "apple",         category: "Nature", hardness: 0.1, drop_chance: 1.0, food: 25,
              state: Solid, density: 800, color: (200, 30, 40, 255), conductivity: 0.3,
              flammable: true, ignite_at: 300, burns_into: "ash", burn_rate: 0.05, burn_residue: 0.1),
+    // Dropped by the shades, the night creatures (ADR 019); crafted into lamps.
+    Material(name: "shadow_dust",   category: "Nature", hardness: 0.3, tool: "shovel", drop_chance: 1.0,
+             state: Powder, density: 900, color: (70, 35, 100, 255), conductivity: 0.1),
+    // Glows without heat: light for the night.
+    Material(name: "lamp",          category: "Building", hardness: 0.8, tool: "pickaxe", drop_chance: 1.0,
+             state: Solid, density: 2000, color: (255, 205, 130, 255), conductivity: 0.5, emissive: 3.0),
 ]
