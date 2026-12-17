@@ -44,6 +44,14 @@ pub(crate) struct FrameUniform {
     pub prev_forward: [f32; 4],
     pub prev_right: [f32; 4],
     pub prev_up: [f32; 4],
+    /// Day and night (ADR 019). rgb: colour and strength of the directional light
+    /// (sun or moon); w: 1 when it is the sun (its disk), 0 the moon.
+    pub light_color: [f32; 4],
+    /// rgb: sky colour at the zenith; w: night, 0..1 (stars).
+    pub sky_zenith: [f32; 4],
+    /// rgb: sky colour at the horizon; w: strength of the ambient sky light (1 by
+    /// day).
+    pub sky_horizon: [f32; 4],
 }
 
 #[derive(Debug)]

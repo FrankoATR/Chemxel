@@ -3,7 +3,9 @@
 // particle target (premultiplied alpha) before the particles, hidden behind voxels
 // with the distance the raymarch keeps in its alpha channel. An item with a
 // negative alpha is a crack overlay instead (ADR 018): dark jagged lines on a voxel
-// being broken, more of them as `-alpha` (the progress, 0..1) grows.
+// being broken, more of them as `-alpha` (the progress, 0..1) grows. An alpha of 2
+// or more is a part of a creature (ADR 019): lit like the items but without the
+// outline, and self-lit by `alpha - 2` (1: glowing eyes).
 
 struct Frame {
     camera_pos: vec4<f32>,
@@ -18,11 +20,18 @@ struct Frame {
     bodies: vec4<u32>,
     lighting: vec4<f32>,
     gi: vec4<f32>,          // w: time in seconds (blinking)
+    prev_pos: vec4<f32>,
+    prev_forward: vec4<f32>,
+    prev_right: vec4<f32>,
+    prev_up: vec4<f32>,
+    light_color: vec4<f32>, // rgb: sun or moon light (ADR 019)
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>, // w: ambient sky light
 };
 
 struct DropItem {
     pos_half: vec4<f32>,  // xyz: centre (volume-relative voxels), w: half edge
-    color: vec4<f32>,     // linear rgb; a < 0: crack overlay with progress -a
+    color: vec4<f32>,     // linear rgb; a < 0: crack overlay with progress -a; a >= 2: creature
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -46,6 +55,8 @@ struct VsOut {
     @location(2) color: vec3<f32>,
     @location(3) @interpolate(flat) face: u32,
     @location(4) @interpolate(flat) crack: f32,
+    // < 0: dropped item (outline); >= 0: creature part, self-lit by this much.
+    @location(5) @interpolate(flat) glow: f32,
 };
 
 @vertex
@@ -62,6 +73,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.color = item.color.rgb;
     out.face = vi / 6u;
     out.crack = max(-item.color.a, 0.0);
+    out.glow = select(-1.0, item.color.a - 2.0, item.color.a >= 2.0);
     if z < 0.05 {
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         return out;
@@ -110,12 +122,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let edge = 1.0 - max(abs(uv.x), abs(uv.y));
     let px = max(fwidth(edge), 1e-4);
     let outline = 1.0 - smoothstep(1.5 * px, 2.5 * px, edge);
-    // Plain lighting: sun and sky.
-    let light = 0.45 + 0.55 * max(dot(n, frame.sun_dir.xyz), 0.0) + 0.15 * n.y;
+    // Plain lighting: sun (or moon) and sky.
+    let sky = (0.45 + 0.15 * n.y) * frame.sky_horizon.w;
+    let light = vec3<f32>(sky) + 0.6 * frame.light_color.rgb * max(dot(n, frame.sun_dir.xyz), 0.0);
     var color = in.color * light;
-    // The outline blinks between faint and bright white.
-    let blink = 0.5 + 0.5 * sin(frame.gi.w * 6.0);
-    color = mix(color, vec3<f32>(1.6), outline * (0.35 + 0.5 * blink));
+    if in.glow >= 0.0 {
+        color = mix(color, in.color, clamp(in.glow, 0.0, 1.0));
+    } else {
+        // The outline blinks between faint and bright white.
+        let blink = 0.5 + 0.5 * sin(frame.gi.w * 6.0);
+        color = mix(color, vec3<f32>(1.6), outline * (0.35 + 0.5 * blink));
+    }
     let ft = max(dist - frame.fog.y, 0.0) * frame.fog.x;
     let a = exp(-ft * ft);
     return vec4<f32>(color * a, a);

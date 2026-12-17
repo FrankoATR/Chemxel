@@ -15,6 +15,14 @@ struct Frame {
     volume_dims: vec4<u32>,
     bodies: vec4<u32>,
     lighting: vec4<f32>,
+    gi: vec4<f32>,
+    prev_pos: vec4<f32>,
+    prev_forward: vec4<f32>,
+    prev_right: vec4<f32>,
+    prev_up: vec4<f32>,
+    light_color: vec4<f32>, // rgb: sun or moon light (ADR 019)
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>, // w: ambient sky light
 };
 
 struct Particle {
@@ -69,5 +77,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let ft = max(in.dist - frame.fog.y, 0.0) * frame.fog.x;
     let a = in.color.a * (1.0 - r2) * exp(-ft * ft);
-    return vec4<f32>(in.color.rgb * a, a);
+    // Spray and foam darken at night; glowing sparks (above 1) do not.
+    var rgb = in.color.rgb;
+    if max(rgb.r, max(rgb.g, rgb.b)) <= 1.0 {
+        let light = 0.75 * frame.sky_horizon.w + 0.25 * length(frame.light_color.rgb);
+        rgb *= clamp(light, 0.08, 1.0);
+    }
+    return vec4<f32>(rgb * a, a);
 }

@@ -25,6 +25,7 @@ pub use gpu_volume::{
 pub use heat::HeatField;
 pub use renderer::{
     BrushPreview, DropInstance, FrameStats, Lighting, OverlayTarget, ParticleInstance, Renderer,
+    Sky,
 };
 
 #[derive(Debug, thiserror::Error)]

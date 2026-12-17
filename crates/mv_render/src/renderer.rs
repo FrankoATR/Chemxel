@@ -57,7 +57,7 @@ pub struct Renderer {
     time: f32,
     heat_view: bool,
     ambient: f32,
-    sun_dir: Vec3,
+    sky: Sky,
     /// Fog: distance where it starts and coefficient k (see `set_view_distance`).
     fog_start: f32,
     fog_k: f32,
@@ -93,6 +93,46 @@ pub struct ParticleInstance {
     pub radius: f32,
     /// Linear RGB (above 1 glows) and opacity.
     pub color: [f32; 4],
+}
+
+/// Sun, moon and sky colours (ADR 019). The default is the fixed daylight of
+/// earlier milestones; the game sets one per frame from the time of day.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sky {
+    /// Direction towards the light that casts shadows (the sun, or the moon at
+    /// night).
+    pub light_dir: Vec3,
+    /// Its colour times its strength (linear RGB).
+    pub light_color: Vec3,
+    /// Whether the light is the sun (drawn as a bright disk) or the moon.
+    pub sun: bool,
+    pub zenith: Vec3,
+    pub horizon: Vec3,
+    /// Strength of the ambient sky light, 1 by day.
+    pub ambient: f32,
+    /// 0..1: how dark the sky is (stars fade in).
+    pub night: f32,
+}
+
+impl Sky {
+    /// Daylight with the sun towards `dir`.
+    pub fn day(dir: Vec3) -> Self {
+        Self {
+            light_dir: dir.try_normalize().unwrap_or(Vec3::Y),
+            light_color: Vec3::new(1.0, 0.92, 0.78),
+            sun: true,
+            zenith: Vec3::new(0.18, 0.36, 0.72),
+            horizon: Vec3::new(0.62, 0.74, 0.88),
+            ambient: 1.0,
+            night: 0.0,
+        }
+    }
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        Self::day(Lighting::default().sun_dir)
+    }
 }
 
 /// Lighting quality settings (milestone 7, ADR 010).
@@ -164,7 +204,7 @@ impl Renderer {
             time: 0.0,
             heat_view: false,
             ambient: 20.0,
-            sun_dir: Lighting::default().sun_dir.normalize(),
+            sky: Sky::default(),
             fog_start: 0.0,
             fog_k: 0.0,
             lighting: Lighting::default(),
@@ -250,10 +290,19 @@ impl Renderer {
         self.fog_k = if span > 0.0 { 1.9 / span } else { 0.0 };
     }
 
-    /// Sets the sun direction and the shadow / ambient occlusion quality.
+    /// Sets the sun direction and the shadow / ambient occlusion quality. The sun
+    /// is fixed daylight until `set_sky` changes it.
     pub fn set_lighting(&mut self, lighting: Lighting) {
         self.lighting = lighting;
-        self.sun_dir = lighting.sun_dir.try_normalize().unwrap_or(Vec3::Y);
+        self.sky = Sky::day(lighting.sun_dir);
+    }
+
+    /// Sun or moon and sky colours for this frame (day and night, ADR 019).
+    pub fn set_sky(&mut self, sky: Sky) {
+        self.sky = Sky {
+            light_dir: sky.light_dir.try_normalize().unwrap_or(Vec3::Y),
+            ..sky
+        };
     }
 
     pub fn lighting(&self) -> Lighting {
@@ -399,7 +448,7 @@ impl Renderer {
                 size.width as f32,
                 size.height as f32,
             ],
-            sun_dir: v4(self.sun_dir),
+            sun_dir: v4(self.sky.light_dir),
             brush,
             fog: [self.fog_k, self.fog_start, self.ambient, 0.0],
             volume_dims: [
@@ -425,6 +474,24 @@ impl Renderer {
             prev_forward: v4(prev.1),
             prev_right: v4(prev.2),
             prev_up: v4(prev.3),
+            light_color: [
+                self.sky.light_color.x,
+                self.sky.light_color.y,
+                self.sky.light_color.z,
+                f32::from(u8::from(self.sky.sun)),
+            ],
+            sky_zenith: [
+                self.sky.zenith.x,
+                self.sky.zenith.y,
+                self.sky.zenith.z,
+                self.sky.night.clamp(0.0, 1.0),
+            ],
+            sky_horizon: [
+                self.sky.horizon.x,
+                self.sky.horizon.y,
+                self.sky.horizon.z,
+                self.sky.ambient.max(0.0),
+            ],
         }
     }
 }

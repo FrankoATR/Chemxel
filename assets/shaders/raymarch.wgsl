@@ -55,6 +55,12 @@ struct Frame {
     prev_forward: vec4<f32>,
     prev_right: vec4<f32>,
     prev_up: vec4<f32>,
+    // Day and night (ADR 019): rgb: colour of the sun or moon light, w: 1 = sun
+    light_color: vec4<f32>,
+    // rgb: sky at the zenith, w: night 0..1 (stars)
+    sky_zenith: vec4<f32>,
+    // rgb: sky at the horizon, w: strength of the ambient sky light
+    sky_horizon: vec4<f32>,
 };
 
 struct Material {
@@ -559,26 +565,47 @@ fn heat_color(t: f32, ambient: f32) -> vec3<f32> {
     return mix(vec3<f32>(1.0, 0.3, 0.02), vec3<f32>(1.0), clamp((t - 600.0) / 900.0, 0.0, 1.0));
 }
 
-const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.92, 0.78);
+// The sun's (or the moon's) light, from the time of day (ADR 019).
+fn sun_color() -> vec3<f32> {
+    return frame.light_color.rgb;
+}
 
 fn sky(rd: vec3<f32>) -> vec3<f32> {
-    let horizon = vec3<f32>(0.62, 0.74, 0.88);
-    let zenith = vec3<f32>(0.18, 0.36, 0.72);
-    let ground = vec3<f32>(0.22, 0.22, 0.24);
+    let horizon = frame.sky_horizon.rgb;
+    let zenith = frame.sky_zenith.rgb;
+    let ground = vec3<f32>(0.22, 0.22, 0.24) * frame.sky_horizon.w;
     var c: vec3<f32>;
     if rd.y < 0.0 {
         c = mix(horizon, ground, min(-rd.y * 4.0, 1.0));
     } else {
         c = mix(horizon, zenith, pow(rd.y, 0.6));
     }
-    // Warm glow around the sun.
+    // Warm glow around the sun (faint around the moon).
     let s = max(dot(rd, frame.sun_dir.xyz), 0.0);
-    return c + SUN_COLOR * (0.25 * pow(s, 8.0));
+    return c + sun_color() * (0.25 * pow(s, 8.0));
 }
 
+// The sky seen directly: the sun's disk, or the moon and the stars at night.
 fn sky_with_sun(rd: vec3<f32>) -> vec3<f32> {
     let s = dot(rd, frame.sun_dir.xyz);
-    return sky(rd) + SUN_COLOR * 20.0 * smoothstep(0.9994, 0.9998, s);
+    var c = sky(rd);
+    if frame.light_color.w > 0.5 {
+        return c + sun_color() * 20.0 * smoothstep(0.9994, 0.9998, s);
+    }
+    let night = frame.sky_zenith.w;
+    // Moon: a pale disk a little larger than the sun.
+    c += vec3<f32>(0.85, 0.88, 1.0) * 1.6 * smoothstep(0.9990, 0.9994, s) * max(night, 0.3);
+    if night > 0.0 && rd.y > 0.0 {
+        // Stars: a few random cells of a fine grid over the directions.
+        let cell = vec3<i32>(floor(rd * 220.0));
+        let h = hash3(cell);
+        if h > 0.996 {
+            let twinkle = 0.7 + 0.3 * sin(frame.gi.w * (2.0 + h * 40.0) + h * 100.0);
+            c += vec3<f32>(0.9, 0.92, 1.0) * ((h - 0.996) * 500.0) * night * twinkle
+                * smoothstep(0.0, 0.15, rd.y);
+        }
+    }
+    return c;
 }
 
 // Fraction of sunlight reaching `p`, a point on a face with normal `n`. The shadow
@@ -738,14 +765,15 @@ fn shade(s: Surface, ro: vec3<f32>, rd: vec3<f32>, gi: vec3<f32>) -> vec3<f32> {
         sun = ndl * sun_visibility(p, n, ns);
     }
     if use_gi {
-        return base * (gi * ao + SUN_COLOR * 0.85 * sun);
+        return base * (gi * ao + sun_color() * 0.85 * sun);
     }
-    return base * (sky_ambient(ns) * ao + SUN_COLOR * 0.85 * sun + glow);
+    return base * (sky_ambient(ns) * ao + sun_color() * 0.85 * sun + glow);
 }
 
 // Sky light from above, a little bounce from below (the cheap ambient term).
 fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
-    return mix(vec3<f32>(0.16, 0.16, 0.18), vec3<f32>(0.34, 0.42, 0.56), n.y * 0.5 + 0.5);
+    let day = mix(vec3<f32>(0.16, 0.16, 0.18), vec3<f32>(0.34, 0.42, 0.56), n.y * 0.5 + 0.5);
+    return day * frame.sky_horizon.w;
 }
 
 // --- Global illumination (ADR 016) ---
@@ -797,7 +825,7 @@ fn gi_sample(p: vec3<f32>, n: vec3<f32>, ns: vec3<f32>, r: vec2<f32>) -> vec3<f3
     if ndl > 0.0 && !trace(q + hn * 0.02, frame.sun_dir.xyz, 0u, 64.0).found {
         sun = ndl;
     }
-    return m.color.rgb * (SUN_COLOR * 0.85 * sun + sky_ambient(hn) * 0.5);
+    return m.color.rgb * (sun_color() * 0.85 * sun + sky_ambient(hn) * 0.5);
 }
 
 // The history around where `p` (volume-relative) was seen last frame: a depth-checked
