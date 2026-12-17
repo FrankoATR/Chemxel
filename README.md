@@ -147,18 +147,33 @@ Backend gráfico forzado: `WGPU_BACKEND=dx12` (o `vulkan`).
 
 ## Supervivencia
 
-Los mundos nuevos son de supervivencia (ADR 017); las partidas anteriores siguen en
-creativo. Empiezas con pico, pala y hacha:
+Los mundos nuevos son de supervivencia (ADR 017 y 018); las partidas anteriores
+siguen en creativo. Empiezas con pico, pala y hacha de madera:
 
 - **Romper:** se alcanza hasta 4 m. Cada material tiene una dureza y una herramienta
   (la piedra necesita pico). Se rompe por grupos pequeños, del vóxel más cercano hacia
-  el fondo, y el progreso aparece bajo la mira.
+  el fondo, y el grupo en curso se va agrietando.
+- **Herramientas:** se gastan con el uso (barra bajo la casilla) y se rompen. Las de
+  piedra duran 4 veces más y rompen el doble de rápido que las de madera.
+- **Fabricar:** en la mochila (`Enter`), el panel de recetas muestra lo que falta en
+  rojo. Hay herramientas de madera y de piedra, el cubo y vidrio
+  (`assets/recipes.ron`).
+- **Cubo:** los líquidos solo se recogen con él, y luego se colocan como cualquier
+  material.
 - **Objetos caídos:** de lo roto, una parte se pierde y el resto cae como cubitos con
-  el borde blanco intermitente. Al acercarte vuelan a tu inventario.
+  el borde blanco intermitente. Ruedan por las pendientes, y al acercarte vuelan a tu
+  inventario.
 - **Colocar:** se coloca por grupos desde el fondo hacia ti, descontando del
   inventario, y para cuando se acaba.
-- **Ajustes:** en `assets/config.ron` (`survival`) y en cada material
-  (`hardness`, `tool`, `needs_tool`, `drop_chance`).
+- **Salud y hambre:**
+  - el hambre baja en 20 minutos, y si está llena se recupera salud;
+  - hacen daño la lava, el fuego, el ácido, las caídas de más de unos 6 m y quedarse
+    sin aire bajo el agua (15 s);
+  - las hojas dan a veces manzanas: con una seleccionada, mantén el clic derecho para
+    comer;
+  - al morir reapareces en el inicio, y tus materiales quedan donde caíste.
+- **Ajustes:** en `assets/config.ron` (`survival`) y en cada material (`hardness`,
+  `tool`, `needs_tool`, `drop_chance`, `food`, `contact_damage`, `bonus_drop`).
 
 ## Controles
 
@@ -171,12 +186,12 @@ creativo. Empiezas con pico, pala y hacha:
 | `Shift` | Correr / volar más rápido |
 | `F` | Caminar ↔ volar (volando no hay colisión) |
 | `Click izq.` (mantener) | Romper (supervivencia: por grupos, del más cercano al fondo, según dureza y herramienta; creativo: todo el volumen de golpe) |
-| `Click der.` (mantener) | Colocar el material seleccionado (supervivencia: por grupos, del fondo hacia ti, descontando del inventario; no pisa sólidos ni polvos) |
+| `Click der.` (mantener) | Colocar el material seleccionado (supervivencia: por grupos, del fondo hacia ti, descontando del inventario; no pisa sólidos ni polvos). Con comida seleccionada, comer |
 | `Rueda` | Radio del pincel |
 | `V` | Forma del pincel: esfera ↔ cubo |
 | `1`–`8` | Casilla de la barra rápida (material o herramienta) |
 | `Tab` (mantener) | Rueda de selección: mover el ratón hacia una casilla y soltar `Tab` (o clic); `1`–`8` también |
-| `Enter` | Inventario. Supervivencia: mochila de 24 casillas sobre la barra, arrastrar entre casillas. Creativo: todos los materiales por categorías (8×8); arrastrar a la barra rápida, entre casillas o fuera para vaciar; clic derecho vacía. `Enter`/`Esc` cierra |
+| `Enter` | Inventario. Supervivencia: mochila de 24 casillas sobre la barra, arrastrar entre casillas, y recetas para fabricar. Creativo: todos los materiales por categorías (8×8); arrastrar a la barra rápida, entre casillas o fuera para vaciar; clic derecho vacía. `Enter`/`Esc` cierra |
 | `F3` | Mostrar/ocultar el overlay de depuración (con los escenarios "Drop 100k sand + water", "Lava on ice", "Forest fire" y "Tower collapse") |
 | `P` | Pausar/reanudar la simulación |
 | `F5` | Vista de calor (azul frío · gris ambiente · amarillo 100 °C · naranja · blanco) |

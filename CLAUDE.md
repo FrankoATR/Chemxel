@@ -58,10 +58,10 @@ crates/
   mv_game       binario: App (loop), GameWorld (streaming+subida+guardado), Editor,
                 Gui/overlay egui, Inventory (barra rápida, rueda Tab, mochila o
                 catálogo Enter), mining (romper/colocar por grupos), Drops (objetos
-                caídos), Player, FlyController, SaveSlot, InputState, BenchFly,
-                Particles
+                caídos), crafting (recetas), vitals (salud/hambre/aire), Player,
+                FlyController, SaveSlot, InputState, BenchFly, Particles
 benches/        paquete mv_benches (Criterion)
-assets/         config.ron, materials/*.ron, reactions/*.ron, shaders/*.wgsl
+assets/         config.ron, recipes.ron, materials/*.ron, reactions/*.ron, shaders/*.wgsl
 docs/decisions/ ADRs (NNN-titulo.md)
 ```
 
@@ -252,7 +252,7 @@ Toda regla nueva lleva un test.
 - **Tests:** `mv_physics/src/tests.rs`, de principio a fin (torre de aceptación, viga que
   vuelca, límite de cuerpos, caída en agua).
 
-### Supervivencia (`mv_game`, ADR 017)
+### Supervivencia (`mv_game`, ADR 017 y 018)
 
 - **Modo:** `config.survival.enabled` en los mundos nuevos y `survival` en
   `world.ron`. Las partidas antiguas son creativas, y `--creative` y los benchmarks
@@ -263,11 +263,22 @@ Toda regla nueva lleva un test.
     bloque) según `tool` / `needs_tool`, y conserva `drop_chance`;
   - `step_place` coloca del fondo hacia el ojo a `place_rate` y para cuando se acaba
     el inventario.
+  - los líquidos solo con `Tool::Bucket` (sumados por nivel); `bonus_drop` /
+    `bonus_chance` (manzanas de las hojas); `Changed::tool_uses` gasta la herramienta;
+  - `Job::cracks` da el grupo en curso, que se dibuja agrietado (instancias de
+    `drops.wgsl` con alfa negativo = progreso).
 - **`Inventory`:** `slots` (8 de barra y 24 de mochila) con `Item::Material(id,
-  count)` o `Item::Tool`; `add` / `take` / `available`, y se guarda en `items`.
-- **`drops`:** objetos caídos con gravedad, fusión, recogida por cercanía y
-  guardado. `Renderer::set_drops` los dibuja con `drops.wgsl` en la pasada de
-  partículas.
+  count)` o `Item::Tool(ToolItem)` (tipo, `Tier` madera/piedra, durabilidad);
+  `add` / `take` / `count` / `remove` / `wear`, y se guarda en `items`
+  (`tool:<id>` con la durabilidad en `count`).
+- **`crafting`:** `assets/recipes.ron` (salida herramienta o material, entradas en
+  vóxeles); `craft` solo aplica si la salida cabe. Panel en la pantalla de `Enter`.
+- **`vitals`:** salud, hambre y aire. Daño por `contact_damage`, caídas
+  (`Player::landed`), ahogo y hambre; comer materiales con `food` (clic derecho).
+  Al morir, `App::die` suelta los materiales y reaparece en el inicio.
+- **`drops`:** objetos caídos con gravedad, rodar por pendientes, fusión, recogida
+  por cercanía y guardado. `Renderer::set_drops` los dibuja con `drops.wgsl` en la
+  pasada de partículas.
 
 ### Shaders
 
